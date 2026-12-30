@@ -28,3 +28,7 @@ jobs:
           python -m app schedule install
           python -m app schedule status
           python -m app schedule remove
+      - name: 双击安装脚本
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: call setup.bat --help < nul

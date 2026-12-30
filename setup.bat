@@ -10,5 +10,5 @@ if errorlevel 1 (
 )
 :deps
 .venv\Scripts\python -m pip install -e . || (echo Install failed. Check the network and run this file again. & pause & exit /b 1)
-.venv\Scripts\python -m app update
+.venv\Scripts\python -m app update %*
 pause
