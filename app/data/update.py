@@ -134,7 +134,8 @@ class Updater:
         if before and len(live) < before * 0.99:
             raise FetchError(f"在市股票从 {before} 只骤减到 {len(live)} 只，疑似名单不完整，保留旧名单")
         d = live.merge(self.src.cninfo.codes(), on="code", how="outer", suffixes=("", "_cn"))
-        on = d["code"].isin(live["code"])
+        # 存托凭证（九号公司）不在新浪快照里，但正常交易，每天单独下载
+        on = d["code"].isin(live["code"]) | d["cdr"].eq(True)
         d["status"] = on.map({True: "在市", False: "不在市"})
         d.loc[~on & d["code"].map(is_old_bj), "status"] = "旧代码"
         d["name"] = d["name"].fillna(d["name_cn"]).str.replace(" ", "")
@@ -191,7 +192,8 @@ class Updater:
         self._verify_snapshot(snap)
         s = snap.loc[snap.index.isin(codes)].copy()
         last = self.db.df("""SELECT code, arg_max(close, date) AS last_close FROM daily GROUP BY code""")
-        cap = self.db.df("SELECT code, arg_max(float_shares, date) AS cap FROM shares GROUP BY code")
+        cap = self.db.df("SELECT code, arg_max(float_shares, date) AS cap FROM shares WHERE date <= ? GROUP BY code",
+                         [self.day])  # 表里有未来日期的解禁预告
         s = s.join(last.set_index("code")).join(cap.set_index("code"))
         traded = s["volume"] > 0
         s = s[~traded | s["last_close"].notna()]  # 有成交却没有历史：交给完整下载
@@ -213,12 +215,9 @@ class Updater:
                 factors.append(d.assign(code=c))
         shares = []
         for c, d in self._map(self.src.sina.shares, list(moved.index)):
-            now_cap = moved.at[c, "float_shares"]
-            if isinstance(d, Exception) or d.empty or abs(d["float_shares"].iloc[-1] / now_cap - 1) > 1e-4:
-                old = d if isinstance(d, pd.DataFrame) else self._shares_of(c)
-                old = old[old["date"] < pd.Timestamp(self.day)]
-                d = pd.concat([old, pd.DataFrame({"date": [pd.Timestamp(self.day)], "float_shares": [now_cap]})])
-            shares.append(d.assign(code=c))
+            # 只用快照发现变动，不直接采用它的数值：实测个别股票的快照股本是错的
+            if not isinstance(d, Exception):
+                shares.append(d.assign(code=c))
         s = s[~s.index.isin(bad)]
         rows = s[s["volume"] > 0].reset_index().assign(date=self.day, source="新浪快照")
         with self.db.tx():
@@ -231,9 +230,6 @@ class Updater:
                 self.db.replace("shares", pd.concat(shares), "code")
             self.db.log("daily", [(c, self.day, "ok", None, "快照") for c in s.index])
         return set(s.index)
-
-    def _shares_of(self, code: str) -> pd.DataFrame:
-        return self.db.df("SELECT date, float_shares FROM shares WHERE code = ? ORDER BY date", [code])
 
     def _verify_snapshot(self, snap: pd.DataFrame) -> None:
         """快照不带日期，用成交额最大的 5 只股票的日线反查，确认它确实是目标交易日的。"""
@@ -259,12 +255,13 @@ class Updater:
 
     def _fetch_full(self, codes: list[str], gone: set[str]) -> tuple[int, int, str]:
         caps = dict(self.db.con.execute(
-            "SELECT code, arg_max(float_shares, date) FROM shares GROUP BY code").fetchall())
+            "SELECT code, arg_max(float_shares, date) FROM shares WHERE date <= ? GROUP BY code",
+            [self.day]).fetchall())
         live = self.snapshot().set_index("code")["float_shares"] if codes else {}
         start = pd.Timestamp(config.HISTORY_START)
 
         def fetch(c: str):
-            bars = self.src.sina.bars(c)
+            bars = self._clean(self.src.sina.bars(c))
             if bars.empty:
                 return bars, None, None
             first = int((bars["date"] < start).sum())
@@ -320,6 +317,11 @@ class Updater:
             flush()  # 断网或按 Ctrl+C 时，已下载的也要落盘
         return ok, failed, error
 
+    def _clean(self, bars: pd.DataFrame) -> pd.DataFrame:
+        """去掉源站混入的脏数据：非交易日、停牌占位行、北交所开市前的零价格。"""
+        good = (bars[["open", "high", "low", "close", "volume"]] > 0).all(axis=1)
+        return bars[good & bars["date"].dt.date.isin(self._day_set)]
+
     def _state(self, code: str, gone: set[str], bars: pd.DataFrame, factors: pd.DataFrame | None) -> str:
         if factors is None:
             return "empty"  # 源站没有行情，多半尚未上市，以后再查
@@ -329,12 +331,13 @@ class Updater:
         return "final"
 
     def turnover(self) -> str:
-        """新浪不给退市股的流通股本，换手率改从腾讯取，一次性补齐。"""
+        """新浪不给退市股和存托凭证的流通股本，换手率改从腾讯取。退市股只需补一次。"""
         done = self.db.done("turnover")
-        d = self.db.df("""SELECT d.code, min(d.date) AS a, max(d.date) AS b FROM daily d
-            JOIN fetch_log l ON l.dataset = 'daily' AND l.key = d.code AND l.status = 'final'
+        d = self.db.df("""SELECT d.code, min(d.date) AS a, max(d.date) AS b, any_value(l.status) AS status
+            FROM daily d JOIN fetch_log l ON l.dataset = 'daily' AND l.key = d.code
             WHERE d.code NOT IN (SELECT code FROM shares) GROUP BY d.code""")
-        todo = {r.code: (r.a.date(), r.b.date()) for r in d.itertuples() if r.code not in done}
+        todo = {r.code: (r.a.date(), r.b.date()) for r in d.itertuples()
+                if r.code not in done or (r.status != "final" and done[r.code][0] < self.day)}
         if not todo:
             raise Skip("已补齐")
         ok = failed = 0

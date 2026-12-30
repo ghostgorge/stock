@@ -1,7 +1,6 @@
 """经 AkShare 取的数据：这些网站有签名或网页解析，用现成实现更稳。"""
 
 import hashlib
-import os
 import re
 from datetime import date
 
@@ -14,7 +13,6 @@ UNITS = {"万": 1e4, "亿": 1e8}
 
 
 def _ak():
-    os.environ.setdefault("TQDM_DISABLE", "1")
     import akshare
     import requests
 

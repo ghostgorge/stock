@@ -23,7 +23,8 @@ class Cninfo:
         d = d[d["category"].isin(["A股", "CDR"])]
         if len(d) < 5000:
             raise FetchError("巨潮代码表不完整")
-        return pd.DataFrame({"code": d["code"].map(with_market), "name": d["zwjc"], "org_id": d["orgId"]})
+        return pd.DataFrame({"code": d["code"].map(with_market), "name": d["zwjc"], "org_id": d["orgId"],
+                             "cdr": d["category"] == "CDR"})
 
     def _query(self, day: date, page: int, **extra) -> dict:
         return self.http.json("POST", f"{BASE}/hisAnnouncement/query", data={

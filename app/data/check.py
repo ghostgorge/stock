@@ -67,12 +67,13 @@ def local_checks(db: Database, now=None) -> list[Item]:
     add("整日缺口", OK if late.empty else WARN, "、".join(f"{d:%Y-%m-%d}" for d in late["date"][:8]) or
         f"无（2016 年中以前有 {len(gaps)} 天因大面积停牌偏少）")
 
-    # 复权错误会表现为超出涨跌幅限制的跳变
+    # 复权错误会表现为超出涨跌幅限制的跳变。长期停牌后复牌、北交所开市前不受此限制，不算
     jump = db.df("""WITH k AS (SELECT code, date, close / preclose - 1 AS r,
             row_number() OVER (PARTITION BY code ORDER BY date) AS i,
+            date - lag(date) OVER (PARTITION BY code ORDER BY date) AS gap,
             count(*) OVER (PARTITION BY code) AS total FROM kline)
         SELECT k.code, k.date, k.r FROM k JOIN securities s USING (code)
-        WHERE k.i > 6 AND k.total - k.i > 40 AND s.status = '在市' AND abs(k.r) >
+        WHERE k.gap <= 30 AND NOT (s.board = '北交所' AND k.date < '2021-11-15') AND k.i > 6 AND k.total - k.i > 40 AND s.status = '在市' AND abs(k.r) >
           CASE WHEN s.board = '北交所' THEN 0.305 WHEN s.board = '科创板' THEN 0.205
                WHEN s.board = '创业板' AND k.date >= '2020-08-24' THEN 0.205 ELSE 0.107 END
         ORDER BY abs(k.r) DESC""")

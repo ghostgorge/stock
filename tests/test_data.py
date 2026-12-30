@@ -79,7 +79,8 @@ class FakeSina:
 class FakeCninfo:
     def codes(self):
         c = ["sh600001", "sz000002", "sh600003", "sz301999", "bj430001"]
-        return pd.DataFrame({"code": c, "name": ["甲", "乙", "丙退", "未上市", "旧"], "org_id": c})
+        return pd.DataFrame({"code": c, "name": ["甲", "乙", "丙退", "未上市", "旧"], "org_id": c,
+                             "cdr": False})
 
 
 class FakeSources:
@@ -123,6 +124,24 @@ def test_next_day_uses_snapshot_and_handles_ex_right(db):
     assert (k["close"], k["preclose"], k["hfq"]) == (5.0, 5.0, 2.0)
     assert k["turnover"] == pytest.approx(0.001)
     assert db.one("SELECT count(*) FROM daily WHERE date = ?", [D2]) == 2
+
+
+def test_dirty_rows_are_dropped(db):
+    updater(db, FakeSources(D1), D1).run(["calendar"])
+    d = bars([date(2015, 2, 27), date(2015, 2, 28), D1], [10.0, 10.0, 10.0])  # 2 月 28 日是周六
+    d.loc[2, "volume"] = 0
+    assert updater(db, FakeSources(D1), D1)._clean(d)["date"].tolist() == [T("2015-02-27")]
+
+
+def test_wrong_snapshot_shares_are_not_stored(db):
+    updater(db, FakeSources(D1), D1).run(BASE)
+    src = FakeSources(D2)
+    snap = src.sina.snapshot()
+    snap["float_shares"] = 5e5  # 快照的股本错了，股本接口仍是 100 万股
+    src.sina.snapshot = lambda: snap
+    updater(db, src, D2).run(BASE)
+    assert ("shares", "sh600001") in src.sina.calls
+    assert db.df("SELECT DISTINCT float_shares FROM shares")["float_shares"].tolist() == [1e6]
 
 
 def test_missed_days_are_backfilled(db):

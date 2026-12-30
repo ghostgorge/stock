@@ -31,9 +31,8 @@ def update(a) -> int:
 
     say = _logger()
     with Database() as db:
-        first = not db.one("SELECT count(*) FROM daily")
-        if first:
-            say("首次运行要下载全部历史，通常需要 20–60 分钟。随时可以关闭，下次会接着下载。")
+        if not a.only and not db.one("SELECT count(*) FROM daily"):
+            say("首次运行要下载全部历史，通常需要 40–60 分钟。随时可以关闭，下次会接着下载。")
         src = Sources()
         try:
             result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(",") if a.only else None)
