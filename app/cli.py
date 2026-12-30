@@ -1,0 +1,158 @@
+"""命令行：python -m app <命令>"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from app import config
+from app.codes import normalize
+
+TASK = "StockDailyUpdate"
+
+
+def _logger():
+    folder = config.data_dir() / "logs"
+    folder.mkdir(exist_ok=True)
+    f = open(folder / f"update-{config.now():%Y%m%d}.log", "a", encoding="utf-8")
+
+    def say(text: str) -> None:
+        print(text, flush=True)
+        f.write(f"{config.now():%H:%M:%S} {text}\n")
+        f.flush()
+
+    return say
+
+
+def update(a) -> int:
+    from app.data.db import Database
+    from app.data.update import Sources, Updater
+
+    say = _logger()
+    with Database() as db:
+        first = not db.one("SELECT count(*) FROM daily")
+        if first:
+            say("首次运行要下载全部历史，通常需要 20–60 分钟。随时可以关闭，下次会接着下载。")
+        src = Sources()
+        try:
+            result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(",") if a.only else None)
+        finally:
+            src.close()
+        ready = _report(db, say) if not a.only else True
+    return 0 if ready and "失败" not in result.values() else 1
+
+
+def _report(db, say, extra=()) -> bool:
+    from app.data.check import FAIL, OK, local_checks
+
+    items = [*local_checks(db), *extra]
+    say("\n数据体检")
+    for x in items:
+        say(f"{x.level}  {x.name}：{x.detail}")
+    ready = all(x.level != FAIL for x in items)
+    db.set_meta("ready", "1" if ready else "0")
+    say("\n" + ("数据可用。" if ready else "数据不完整，暂不能用于选股。请重新运行更新。")
+        + ("" if all(x.level == OK for x in items) else "“注意”项不影响使用，但结果需留意。" if ready else ""))
+    return ready
+
+
+def check(a) -> int:
+    from app.data.check import cross_checks
+    from app.data.db import Database
+    from app.data.update import Sources
+
+    with Database() as db:
+        src = Sources()
+        try:
+            extra = cross_checks(db, src, a.samples, seed=a.seed) if a.samples else []
+        finally:
+            src.close()
+        return 0 if _report(db, print, extra) else 1
+
+
+def status(_) -> int:
+    from app.data.db import Database
+
+    with Database() as db:
+        print(f"数据库：{db.path}（{Path(db.path).stat().st_size / 1e6:.0f} MB）")
+        for name, table, col in (("个股日线", "daily", "date"), ("指数日线", "index_daily", "date"),
+                                 ("财务指标", "finance", "report_date"), ("每日估值", "valuation", "date"),
+                                 ("概念成分", "concept_member", "date"), ("个股资金流", "stock_flow", "date"),
+                                 ("涨跌停池", "limit_pool", "date"), ("新闻", "news", "time"), ("公告", "notices", "day")):
+            n, a_, b = db.con.execute(f"SELECT count(*), min({col}), max({col}) FROM {table}").fetchall()[0]
+            print(f"{name}：{n:,} 行" + (f"，{str(a_)[:10]} 至 {str(b)[:10]}" if n else ""))
+        print("\n最近一次更新")
+        for r in db.con.execute("""SELECT step, status, ts, note FROM run_log
+                QUALIFY row_number() OVER (PARTITION BY step ORDER BY ts DESC) = 1 ORDER BY ts""").fetchall():
+            print(f"{r[1]}  {r[0]}  {r[2]:%m-%d %H:%M}  {r[3]}")
+    return 0
+
+
+def show(a) -> int:
+    from app.data.db import Database
+
+    code = normalize(a.code)
+    with Database() as db:
+        info = db.con.execute("SELECT name, board, status FROM securities WHERE code = ?", [code]).fetchall()
+        d = db.df("""SELECT date AS 日期, open AS 开, high AS 高, low AS 低, close AS 收,
+            round((close / preclose - 1) * 100, 2) AS "涨跌%", round(turnover * 100, 2) AS "换手%",
+            round(amount / 1e8, 2) AS "成交额(亿)", round(close * hfq / max(hfq) OVER (), 2) AS 前复权收
+            FROM kline WHERE code = ? ORDER BY 日期 DESC LIMIT ?""", [code, a.n])
+    if not info or d.empty:
+        print(f"没有 {code} 的数据")
+        return 1
+    print(f"{info[0][0]}（{code}，{info[0][1]}，{info[0][2]}）")
+    print(d.sort_values("日期").to_string(index=False))
+    return 0
+
+
+def schedule(a) -> int:
+    """Windows 计划任务：每天自动更新，积累概念成分和新闻的历史。"""
+    if a.action == "remove":
+        cmd = ["schtasks", "/Delete", "/TN", TASK, "/F"]
+    elif a.action == "status":
+        cmd = ["schtasks", "/Query", "/TN", TASK, "/V", "/FO", "LIST"]
+    else:
+        python = Path(sys.executable)
+        root = Path(__file__).resolve().parent.parent
+        run = f'cmd /c cd /d "{root}" && "{python}" -m app update'
+        cmd = ["schtasks", "/Create", "/TN", TASK, "/SC", "DAILY", "/ST", a.time, "/TR", run, "/F"]
+    if sys.platform != "win32":
+        print("只支持 Windows。将要执行的命令：")
+        print(subprocess.list2cmdline(cmd))
+        return 1
+    return subprocess.run(cmd).returncode
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    p = argparse.ArgumentParser(prog="python -m app", description="A 股投研与选股")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("update", help="更新数据（可随时中断，重跑会续传）")
+    s.add_argument("--only", help="只更新指定步骤，逗号分隔，如 news,notices")
+    s.add_argument("--workers", type=int, default=4, help="同时下载数，过大可能被封")
+    s.set_defaults(fn=update)
+    s = sub.add_parser("check", help="数据体检，并与东方财富、腾讯核对")
+    s.add_argument("--samples", type=int, default=50, help="抽多少只股票核对历史，0 为不联网")
+    s.add_argument("--seed", type=int, help="固定抽样，便于复查")
+    s.set_defaults(fn=check)
+    sub.add_parser("status", help="查看本地有哪些数据").set_defaults(fn=status)
+    s = sub.add_parser("show", help="查看个股最近行情")
+    s.add_argument("code")
+    s.add_argument("-n", type=int, default=10)
+    s.set_defaults(fn=show)
+    s = sub.add_parser("schedule", help="设置每天自动更新（Windows）")
+    s.add_argument("action", choices=["install", "remove", "status"])
+    s.add_argument("--time", default="21:15")
+    s.set_defaults(fn=schedule)
+    a = p.parse_args(argv)
+    try:
+        return a.fn(a)
+    except KeyboardInterrupt:
+        print("\n已停止，进度已保存，重新运行会继续。")
+        return 130
+    except RuntimeError as e:
+        print(e)
+        return 1
