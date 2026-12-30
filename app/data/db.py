@@ -75,7 +75,7 @@ class Database:
     def __init__(self, path: Path | str | None = None, read_only: bool = False):
         self.path = str(path or data_dir() / "market.duckdb")
         try:
-            self.con = duckdb.connect(self.path, read_only=read_only)
+            self.con = duckdb.connect(self.path, read_only=read_only, config={"memory_limit": "3GB"})
         except duckdb.IOException as e:
             if "lock" in str(e).lower() or "being used" in str(e).lower():
                 raise RuntimeError("数据库正被另一个窗口使用，请等它完成后再试") from e

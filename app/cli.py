@@ -12,6 +12,7 @@ TASK = "StockDailyUpdate"
 
 
 def _logger():
+    """同时写屏幕和日志。每行立即落盘，进程被直接结束也不丢。"""
     folder = config.data_dir() / "logs"
     folder.mkdir(exist_ok=True)
     f = open(folder / f"update-{config.now():%Y%m%d}.log", "a", encoding="utf-8")
