@@ -317,3 +317,11 @@ def test_checks_fail_on_empty_and_stale(db):
     updater(db, FakeSources(D1), D1).run(BASE)
     now = datetime(2015, 3, 10, 20)
     assert {x.name: x.level for x in local_checks(db, now)}["日线新鲜度"] == FAIL
+
+
+def test_schedule_script_quotes_paths():
+    from pathlib import Path
+
+    from app.cli import schedule_script
+    s = schedule_script("install", "21:15", Path("C:/Py/python.exe"), Path("D:/it's 股票"))
+    assert "-WorkingDirectory 'D:/it''s 股票'" in s.replace("\\", "/") and "-StartWhenAvailable" in s

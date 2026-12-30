@@ -106,22 +106,34 @@ def show(a) -> int:
     return 0
 
 
-def schedule(a) -> int:
-    """Windows 计划任务：每天自动更新，积累概念成分和新闻的历史。"""
-    if a.action == "remove":
-        cmd = ["schtasks", "/Delete", "/TN", TASK, "/F"]
-    elif a.action == "status":
-        cmd = ["schtasks", "/Query", "/TN", TASK, "/V", "/FO", "LIST"]
+def schedule_script(action: str, time: str, python: Path, root: Path) -> str:
+    """生成 PowerShell 脚本。错过时间（关机）会在开机后补跑，用电池时也照常运行。"""
+    q = lambda x: "'" + str(x).replace("'", "''") + "'"  # noqa: E731
+    if action == "remove":
+        body = f"Unregister-ScheduledTask -TaskName {TASK} -Confirm:$false"
+    elif action == "status":
+        body = (f"$t = Get-ScheduledTask -TaskName {TASK}; $i = $t | Get-ScheduledTaskInfo; "
+                "$t.Actions | Format-List Execute, Arguments, WorkingDirectory; "
+                "$t.Settings | Format-List StartWhenAvailable, DisallowStartIfOnBatteries; "
+                "$i | Format-List LastRunTime, LastTaskResult, NextRunTime")
     else:
-        python = Path(sys.executable)
-        root = Path(__file__).resolve().parent.parent
-        run = f'cmd /c cd /d "{root}" && "{python}" -m app update'
-        cmd = ["schtasks", "/Create", "/TN", TASK, "/SC", "DAILY", "/ST", a.time, "/TR", run, "/F"]
+        body = (f"$a = New-ScheduledTaskAction -Execute {q(python)} -Argument '-m app update' -WorkingDirectory {q(root)}; "
+                f"$t = New-ScheduledTaskTrigger -Daily -At {q(time)}; "
+                "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries "
+                "-DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew; "
+                f"Register-ScheduledTask -TaskName {TASK} -Action $a -Trigger $t -Settings $s -Force | Out-Null; "
+                f"Write-Output 'OK {time}'")
+    return "$ErrorActionPreference = 'Stop'; " + body
+
+
+def schedule(a) -> int:
+    """每天自动更新，积累概念成分和新闻的历史。"""
+    script = schedule_script(a.action, a.time, Path(sys.executable), Path(__file__).resolve().parent.parent)
     if sys.platform != "win32":
         print("只支持 Windows。将要执行的命令：")
-        print(subprocess.list2cmdline(cmd))
+        print(script)
         return 1
-    return subprocess.run(cmd).returncode
+    return subprocess.run(["powershell", "-NoProfile", "-Command", script]).returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -145,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=show)
     s = sub.add_parser("schedule", help="设置每天自动更新（Windows）")
     s.add_argument("action", choices=["install", "remove", "status"])
-    s.add_argument("--time", default="21:15")
+    s.add_argument("--time", default="21:15", help="建议 21 点以后，此时新闻联播文字稿和晚间公告已发布")
     s.set_defaults(fn=schedule)
     a = p.parse_args(argv)
     try:
