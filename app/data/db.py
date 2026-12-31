@@ -47,6 +47,41 @@ CREATE TABLE IF NOT EXISTS news(id VARCHAR PRIMARY KEY, source VARCHAR, time TIM
 CREATE TABLE IF NOT EXISTS notices(id VARCHAR PRIMARY KEY, day DATE, code VARCHAR, name VARCHAR, time TIMESTAMP,
   title VARCHAR, url VARCHAR, types VARCHAR);
 
+CREATE TABLE IF NOT EXISTS balance(code VARCHAR, report_date DATE, notice_date DATE, goodwill DOUBLE, cash DOUBLE,
+  short_loan DOUBLE, long_loan DOUBLE, bond DOUBLE, due_1y DOUBLE, receivable DOUBLE, inventory DOUBLE,
+  parent_equity DOUBLE, opinion VARCHAR);
+CREATE TABLE IF NOT EXISTS forecast(code VARCHAR, report_date DATE, notice_date DATE, kind VARCHAR,
+  profit_low DOUBLE, profit_high DOUBLE, yoy_low DOUBLE, yoy_high DOUBLE);
+CREATE TABLE IF NOT EXISTS holders(code VARCHAR, end_date DATE, notice_date DATE, holders DOUBLE, change_pct DOUBLE);
+CREATE TABLE IF NOT EXISTS unlock(code VARCHAR, date DATE, kind VARCHAR, shares DOUBLE, ratio DOUBLE,
+  total_ratio DOUBLE);
+CREATE TABLE IF NOT EXISTS pledge(code VARCHAR, date DATE, ratio DOUBLE);
+CREATE TABLE IF NOT EXISTS margin(code VARCHAR, date DATE, balance DOUBLE, balance_pct DOUBLE, net5 DOUBLE,
+  net10 DOUBLE, short_balance DOUBLE);
+CREATE TABLE IF NOT EXISTS institution(code VARCHAR, date DATE, net DOUBLE, net_pct DOUBLE, reason VARCHAR);
+CREATE TABLE IF NOT EXISTS bond_yield(date DATE PRIMARY KEY, cn10y DOUBLE);
+CREATE TABLE IF NOT EXISTS risk_events(id VARCHAR PRIMARY KEY, code VARCHAR, name VARCHAR, time TIMESTAMP,
+  title VARCHAR, url VARCHAR, types VARCHAR);
+CREATE TABLE IF NOT EXISTS name_obs(code VARCHAR, date DATE, name VARCHAR);
+
+-- 各时点见到的股票简称。公告里的简称是发布当时的，所以能还原历史上的 ST
+CREATE OR REPLACE VIEW names AS
+WITH x AS (
+  SELECT code, date, name FROM name_obs
+  UNION SELECT code, date, name FROM security_names
+  UNION SELECT CASE WHEN code[1] = '6' THEN 'sh' WHEN code[1] IN ('0', '3') THEN 'sz' ELSE 'bj' END || code,
+    time::DATE, name FROM risk_events WHERE code[1] IN ('0', '3', '6') OR code[1:2] = '92'
+)
+SELECT code, date, max(name) AS name, bool_or(contains(upper(name), 'ST') OR name[1] = '退' OR name[-1] = '退') AS st
+FROM x WHERE name IS NOT NULL GROUP BY code, date;
+
+-- 历史 ST 区间（含退市整理期）：首次见到 ST 名称的日期 ≤ 当天 < 再次见到普通名称的日期
+CREATE OR REPLACE VIEW st_period AS
+WITH c AS (SELECT *, st IS DISTINCT FROM lag(st) OVER (PARTITION BY code ORDER BY date) AS changed FROM names),
+s AS (SELECT code, st, date AS start_date, lead(date) OVER (PARTITION BY code ORDER BY date) AS end_date
+  FROM c WHERE changed)
+SELECT code, start_date, coalesce(end_date, DATE '9999-12-31') AS end_date FROM s WHERE st;
+
 -- 个股日线：hfq 为后复权因子，preclose 为除权后的昨收，turnover 为换手率（小数）
 CREATE OR REPLACE VIEW kline AS
 WITH f AS (

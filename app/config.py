@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 CN = ZoneInfo("Asia/Shanghai")
 HISTORY_START = date(2015, 1, 1)  # 日线和财务的入库起点
+FACTOR_START = date(2016, 1, 1)  # 因子起点，前一年日线用于预热
 DATA_READY = time(17, 0)  # 收盘数据在源站全部就绪的时间
 MIN_COVERAGE = 0.95  # 当日覆盖率低于它就不出信号
 

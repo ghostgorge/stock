@@ -32,13 +32,19 @@ def update(a) -> int:
     say = _logger()
     with Database() as db:
         if not a.only and not db.one("SELECT count(*) FROM daily"):
-            say("首次运行要下载全部历史，通常需要 40–60 分钟。随时可以关闭，下次会接着下载。")
+            say("首次运行要下载全部历史，通常需要 1–1.5 小时。随时可以关闭，下次会接着下载。")
         src = Sources()
         try:
             result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(",") if a.only else None)
         finally:
             src.close()
         ready = _report(db, say) if not a.only else True
+        if ready and not a.only:
+            from app.factors.build import build, folder
+
+            if not any(folder().glob("????-??.parquet")):
+                say("\n首次计算因子，约需 10 分钟，占用约 1.5 GB 硬盘。")
+            say("因子计算完成：" + build(db, say=say))
     return 0 if ready and "失败" not in result.values() else 1
 
 
@@ -106,6 +112,37 @@ def show(a) -> int:
     return 0
 
 
+def factors(a) -> int:
+    """计算因子。平时接着上次算，--all 从头重算。"""
+    from datetime import date
+
+    from app.data.db import Database
+    from app.factors.build import build
+
+    say = _logger()
+    since = config.FACTOR_START if a.all else date.fromisoformat(a.since + "-01") if a.since else None
+    with Database() as db:
+        if db.meta("ready") == "0":
+            print("数据体检没有通过，请先运行 python -m app update。")
+            return 1
+        say("因子计算完成：" + build(db, since, workers=a.workers, say=say))
+    return 0
+
+
+def report(a) -> int:
+    from app.factors.report import stock_report
+
+    print(stock_report(normalize(a.code), a.date))
+    return 0
+
+
+def market(a) -> int:
+    from app.factors.report import market_report
+
+    print(market_report(a.n))
+    return 0
+
+
 def schedule_script(action: str, time: str, python: Path, root: Path) -> str:
     """生成 PowerShell 脚本。错过时间（关机）会在开机后补跑，用电池时也照常运行。"""
     q = lambda x: "'" + str(x).replace("'", "''") + "'"  # noqa: E731
@@ -136,6 +173,12 @@ def schedule(a) -> int:
     return subprocess.run(["powershell", "-NoProfile", "-Command", script]).returncode
 
 
+def _date(text: str):
+    from datetime import date
+
+    return date.fromisoformat(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -155,6 +198,18 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("code")
     s.add_argument("-n", type=int, default=10)
     s.set_defaults(fn=show)
+    s = sub.add_parser("factors", help="计算技术、筹码、基本面、资金、排雷、市场环境因子")
+    s.add_argument("--since", help="从哪个月开始重算，如 2025-01；缺省为接着上次")
+    s.add_argument("--all", action="store_true", help="从 2016 年起全部重算")
+    s.add_argument("--workers", type=int, help="进程数，缺省为处理器数减一")
+    s.set_defaults(fn=factors)
+    s = sub.add_parser("report", help="个股体检：趋势、筹码、估值、业绩、资金、风险")
+    s.add_argument("code")
+    s.add_argument("--date", type=_date, help="查看某一天的情况，如 2025-06-30")
+    s.set_defaults(fn=report)
+    s = sub.add_parser("market", help="市场环境")
+    s.add_argument("-n", type=int, default=10)
+    s.set_defaults(fn=market)
     s = sub.add_parser("schedule", help="设置每天自动更新（Windows）")
     s.add_argument("action", choices=["install", "remove", "status"])
     s.add_argument("--time", default="21:15", help="建议 21 点以后，此时新闻联播文字稿和晚间公告已发布")

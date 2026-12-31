@@ -54,10 +54,16 @@ def quarter_ends(start: date, end: date) -> list[date]:
 
 
 class Updater:
-    STEPS = ("calendar", "securities", "daily", "turnover", "index", "finance", "valuation", "concepts",
-             "concept_flow", "stock_flow", "limit_pool", "news", "notices")
-    NAMES = dict(zip(STEPS, ("交易日历", "股票名单", "个股日线", "退市股换手率", "指数日线", "财务指标", "每日估值",
-                             "概念成分", "概念资金流", "个股资金流", "涨跌停池", "新闻快讯", "公告")))
+    NAMES = {
+        "calendar": "交易日历", "securities": "股票名单", "daily": "个股日线", "turnover": "退市股换手率",
+        "index": "指数日线", "finance": "财务指标", "valuation": "每日估值",
+        "concepts": "概念成分", "concept_flow": "概念资金流", "stock_flow": "个股资金流", "limit_pool": "涨跌停池",
+        "news": "新闻快讯", "notices": "公告",
+        "balance": "资产负债", "forecast": "业绩预告", "holders": "股东户数", "unlock": "限售解禁",
+        "institution": "机构龙虎榜", "bond_yield": "国债收益率", "risk_events": "风险公告", "st_names": "ST 历史",
+        "valuation_history": "历史估值", "pledge": "股权质押", "margin": "融资融券",
+    }
+    STEPS = tuple(NAMES)
 
     def __init__(self, db: Database, src: Sources, now: datetime | None = None, workers: int = 4,
                  say: Callable[[str], None] = print):
@@ -238,9 +244,9 @@ class Updater:
             if b["date"].date() != self.day or abs(b["close"] - snap.at[c, "close"]) > 0.004:
                 raise FetchError(f"快照与 {c} 日线对不上（日线到 {b['date']:%Y-%m-%d}），源站可能尚未更新")
 
-    def _map(self, fn, codes: list[str]):
-        """并发执行，逐个给出 (代码, 结果或异常)；网站不可用时立即中止。"""
-        ex = ThreadPoolExecutor(self.workers)
+    def _map(self, fn, codes: list, workers: int | None = None):
+        """并发执行，逐个给出 (输入, 结果或异常)；网站不可用时立即中止。"""
+        ex = ThreadPoolExecutor(workers or self.workers)
         jobs = {ex.submit(fn, c): c for c in codes}
         try:
             for job in as_completed(jobs):
@@ -370,7 +376,7 @@ class Updater:
     # ---- 基本面 ----
     def finance(self) -> str:
         done = self.db.done("finance")
-        periods = quarter_ends(config.HISTORY_START.replace(year=config.HISTORY_START.year - 1), self.now.date())
+        periods = self._periods()
         recent = set(periods[-5:])  # 最近 5 期每天复查，捕捉新公告和修订
         todo = [p for p in periods if str(p) not in done or (p in recent and done[str(p)][0] < self.day)]
         if not todo:
@@ -424,6 +430,168 @@ class Updater:
         with self.db.tx():
             self.db.replace(table, d, "date")
             self.db.log(dataset, [(str(self.day), self.day, "ok", len(d), note)])
+
+    # ---- 按日期批量取的数据：历史取一次，近期每天复查 ----
+    def _series(self, name: str, spans: dict[date, tuple[date, date]], column: str, refresh: set[date]) -> str:
+        """spans：键 → 起止日期。每个键的数据整体替换，所以重跑安全。"""
+        done = self.db.done(name)
+
+        def due(k: date) -> bool:
+            upto, status = done.get(str(k), (None, ""))
+            if upto is None:
+                return True
+            # 复查近期；空结果多半是源站还没发布，两周内继续查
+            return upto < self.day and (k in refresh or status == "empty" and k > self.day - timedelta(days=14))
+
+        todo = [k for k in spans if due(k)]
+        if not todo:
+            raise Skip("今天已更新")
+        rows = failed = 0
+        t = time.monotonic()
+        for n, (k, d) in enumerate(self._map(lambda k: self.src.em.table(name, *spans[k]), todo, workers=3), 1):
+            if isinstance(d, Exception):
+                failed += 1
+                continue
+            a, b = spans[k]
+            with self.db.tx():
+                self.db.con.execute(f"DELETE FROM {name} WHERE {column} BETWEEN ? AND ?", [a, b])
+                self.db.add(name, d)
+                self.db.log(name, [(str(k), self.day, "ok" if len(d) else "empty", len(d), "")])
+            rows += len(d)
+            if n % 100 == 0:
+                self.say(f"    {self.NAMES[name]} {n}/{len(todo)}，预计还需 "
+                         f"{(time.monotonic() - t) / n * (len(todo) - n) / 60:.0f} 分钟")
+        if failed:
+            raise FetchError(f"{failed}/{len(todo)} 批失败，重新运行会补上")
+        return f"{len(todo)} 批，{rows} 行"
+
+    def _periods(self, ahead: int = 0) -> list[date]:
+        start = config.HISTORY_START.replace(year=config.HISTORY_START.year - 1)
+        return quarter_ends(start, self.now.date() + timedelta(days=ahead))
+
+    def _months(self, ahead: int = 0) -> dict[date, tuple[date, date]]:
+        """{月初: (月初, 月末)}，从 FACTOR_START 到 ahead 个月之后。"""
+        m = pd.date_range(config.FACTOR_START, pd.Timestamp(self.day) + pd.DateOffset(months=ahead), freq="MS")
+        return {x.date(): (x.date(), (x + pd.offsets.MonthEnd()).date()) for x in m}
+
+    def _week_ends(self) -> list[date]:
+        """每周最后一个交易日，不含本周未结束的。"""
+        d = pd.Series(self.days)
+        d = d[d >= config.FACTOR_START]
+        week = pd.to_datetime(d).dt.to_period("W")
+        last = d.groupby(week).max()
+        return [x for x in last if x <= self.day]
+
+    def balance(self) -> str:
+        p = self._periods()
+        return self._series("balance", {x: (x, x) for x in p}, "report_date", set(p[-5:]))
+
+    def forecast(self) -> str:
+        p = self._periods(ahead=95)  # 三季报时常会预告全年
+        return self._series("forecast", {x: (x, x) for x in p}, "report_date", set(p[-4:]))
+
+    def holders(self) -> str:
+        p = self._periods()
+        return self._series("holders", {x: (x, x) for x in p}, "end_date", set(p[-3:]))
+
+    def unlock(self) -> str:
+        m = self._months(ahead=12)
+        return self._series("unlock", m, "date", set(list(m)[-14:]))
+
+    def institution(self) -> str:
+        m = self._months()
+        return self._series("institution", m, "date", set(list(m)[-1:]))
+
+    def pledge(self) -> str:
+        """源站每周公布一次。较早的历史每月取一次就够，质押比例变化很慢。"""
+        w = self._week_ends()
+        monthly = pd.Series(w).groupby(pd.to_datetime(pd.Series(w)).dt.to_period("M")).max()
+        return self._series("pledge", {x: (x, x) for x in sorted({*monthly, *w[-4:]})}, "date", set())
+
+    def margin(self) -> str:
+        """当天数据次日上午才公布。较早的历史每周取一次。"""
+        recent = [d for d in self.days if d <= self.day][-10:]
+        return self._series("margin", {x: (x, x) for x in sorted({*self._week_ends(), *recent})}, "date", set())
+
+    def bond_yield(self) -> str:
+        last = self.db.one("SELECT max(date) FROM bond_yield")
+        if last and last >= self.day:
+            raise Skip("今天已更新")
+        d = self.src.em.bond_yield((last or config.FACTOR_START) - timedelta(days=10))
+        self.db.add("bond_yield", d, "INSERT OR REPLACE")
+        return f"{len(d)} 天，最新 {max(d['date'])}"
+
+    def valuation_history(self) -> str:
+        """历史估值每月取最后一个交易日，用来得到各时点的总股本，月内市值由复权价推算。"""
+        have = {x[0] for x in self.db.con.execute("SELECT DISTINCT date FROM valuation").fetchall()}
+        d = pd.Series([x for x in self.days if date(2018, 1, 1) <= x <= self.day])
+        todo = [x for x in d.groupby(pd.to_datetime(d).dt.to_period("M")).max() if x not in have]
+        if not todo:
+            raise Skip("已补齐")
+        failed = 0
+        for _, v in self._map(self.src.em.valuation, todo, workers=3):
+            if isinstance(v, Exception) or v.empty:
+                failed += 1
+            else:
+                self.db.replace("valuation", v, "date")
+        if failed:
+            raise FetchError(f"{failed}/{len(todo)} 个月失败，重新运行会补上")
+        return f"{len(todo)} 个月"
+
+    RISK_WORDS = ("风险警示", "立案", "行政处罚事先告知书", "终止上市")
+
+    def risk_events(self) -> str:
+        """按标题搜索历史公告：立案、处罚、戴帽摘帽、退市。ST 历史状态也由它还原。"""
+        done = self.db.done("risk_events")
+        q = pd.period_range(pd.Timestamp(config.HISTORY_START), pd.Timestamp(self.now.date()), freq="Q")
+        jobs = [(w, p.start_time.date(), p.end_time.date()) for p in q for w in self.RISK_WORDS]
+        key = lambda j: f"{j[0]}|{j[1]}"  # noqa: E731
+        todo = [j for j in jobs if key(j) not in done
+                or (done[key(j)][0] < self.day and j[2] >= self.day - timedelta(days=7))]
+        if not todo:
+            raise Skip("今天已更新")
+        n = failed = 0
+        for j, d in self._map(lambda j: self.src.cninfo.search(*j), todo, workers=2):
+            if isinstance(d, Exception):
+                self.say(f"    {d}")
+                failed += 1
+                continue
+            with self.db.tx():
+                self.db.add("risk_events", d, "INSERT OR IGNORE")
+                self.db.log("risk_events", [(key(j), self.day, "ok", len(d), "")])
+            n += len(d)
+        if failed:
+            raise FetchError(f"{failed}/{len(todo)} 批失败，重新运行会补上")
+        return f"{len(todo)} 批，{n} 条"
+
+    def st_names(self) -> str:
+        """相邻两次见到的简称，一次是 ST 一次不是，就在中间细查，把戴帽摘帽日期定位到公告当天。"""
+        done = self.db.done("st_names")
+        d = self.db.df("""WITH x AS (SELECT code, date, st, lag(st) OVER w AS st0, lag(date) OVER w AS date0 FROM names
+              WINDOW w AS (PARTITION BY code ORDER BY date))
+            SELECT x.code, x.date0, x.date, s.org_id FROM x JOIN securities s USING (code)
+            WHERE x.st <> x.st0 AND x.date - x.date0 > 1 AND s.org_id IS NOT NULL""")
+        todo = {f"{r.code}|{r.date0:%Y%m%d}|{r.date:%Y%m%d}": r for r in d.itertuples()}
+        todo = {k: r for k, r in todo.items() if k not in done}
+        if not todo:
+            raise Skip("没有新的变化")
+        failed = 0
+
+        def fetch(k: str):
+            r = todo[k]
+            return self.src.cninfo.names(r.code, r.org_id, r.date0.date(), r.date.date())
+
+        for k, n in self._map(fetch, list(todo), workers=2):
+            if isinstance(n, Exception):
+                failed += 1
+                continue
+            with self.db.tx():
+                self.db.add("name_obs", n)
+                self.db.log("st_names", [(k, self.day, "ok", len(n), "")])
+        if failed:
+            raise FetchError(f"{failed}/{len(todo)} 处失败，重新运行会补上")
+        n = self.db.one("SELECT count(DISTINCT code) FROM st_period")
+        return f"细查 {len(todo)} 处变化，共 {n} 只股票有过 ST"
 
     # ---- 每日快照：这些数据源站不提供历史，漏一天就永远缺一天 ----
     def concepts(self) -> str:
