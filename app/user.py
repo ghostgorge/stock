@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS watch(code TEXT PRIMARY KEY, added TEXT, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS holdings(id INTEGER PRIMARY KEY, code TEXT, shares INTEGER, cost REAL, day TEXT, note TEXT DEFAULT '');
 """
-DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto"}
+DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto", "agreed": ""}
 SECRET = "ai_key"
 
 

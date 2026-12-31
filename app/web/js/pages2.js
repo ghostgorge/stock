@@ -102,12 +102,16 @@ export const Backtest = {
       return { dates: d.dates.slice(i, j + 1), lines, stats: lines.map((l) => ({ name: l.name, color: l.color, ...stat(l.data) })) };
     });
     const year = () => grouped(s.data.yearly.map((x) => x.year), [["策略", "--s1"], ["沪深300", "--s2"], ["全市场等权", "--s7"]].map(([k, c]) => ({ name: k, data: s.data.yearly.map((x) => x[k]), color: c })), (v) => fmt.chg(v, 0));
+    const month = () => grouped(s.data.sealed.months.map((x) => Number(x.month.slice(5)) + " 月"), [["策略", "--s1"], ["沪深300", "--s2"], ["全市场等权", "--s7"]].map(([k, c]) => ({ name: k, data: s.data.sealed.months.map((x) => x[k]), color: c })), (v) => fmt.chg(v, 0));
     const val = (x) => (/盈亏比|t 值|信号/.test(x.item) ? fmt.num(x.value, /信号/.test(x.item) ? 0 : 2) : pct(x.value));
     const line = (x) => (x.op === ">=" ? "≥ " : "≤ ") + (/盈亏比|t 值/.test(x.item) ? fmt.num(x.line, 1) : /信号/.test(x.item) ? fmt.num(x.line, 0) : pct(x.line, 0));
-    return { s, range, cut, curve: () => equity(cut.value.dates, cut.value.lines), year, val, line, ...fmt };
+    return { s, range, cut, curve: () => equity(cut.value.dates, cut.value.lines), year, month, val, line, ...fmt };
   },
   template: `<div class="page"><div class="head"><h1>回测</h1><span class="muted" v-if="s.data">策略 {{ s.data.name }} {{ s.data.version }}，2019–2025 逐年向前检验<tip k="回测"/></span></div><load :s="s" v-slot="{ d }">
     <div class="note"><b>状态：{{ d.state }}。</b>{{ d.verdict.length }} 条合格线过了 {{ d.verdict.filter(x => x.pass).length }} 条，没过的是“{{ d.verdict.filter(x => !x.pass).map(x => x.item).join('、') }}”。策略明显好于沪深300，回撤也小，但比“全市场每只都买一点”没有多赚多少。过去的结果不代表将来。</div>
+    <div class="card" v-if="d.sealed"><div class="head"><h2>2026 年封存检验：{{ d.sealed.conclusion }}</h2><div class="legend"><span><i class="box" style="background:var(--s1)"></i>策略</span><span><i class="box" style="background:var(--s2)"></i>沪深300</span><span><i class="box" style="background:var(--s7)"></i>全市场等权</span></div></div>
+      <p class="muted">定策略时从没看过 2026 年的数据，所以这一年最可信。全年策略 {{ chg(d.sealed.total.策略) }}，沪深300 {{ chg(d.sealed.total.沪深300) }}，全市场等权 {{ chg(d.sealed.total.全市场等权) }}。胜率 {{ pct(d.sealed.base.win) }}，同期随机 {{ pct(d.sealed.base.base_win) }}。{{ d.sealed.verdict.length }} 条合格线过了 {{ d.sealed.verdict.filter(x => x.pass).length }} 条，没过的是{{ d.sealed.verdict.filter(x => !x.pass).map(x => x.item + ' ' + val(x) + '（要求 ' + line({ ...x, op: '>=' }) + '）').join('、') }}。</p>
+      <chart :make="month" :dep="d" :height="210" label="2026 年每月收益对比"/><p class="muted small">9 月起大盘走弱，闸门把仓位降到两成以下直至空仓，躲过了后面的下跌；5、6 月仓位在九成左右，亏得比大盘多。只有一年，仍可能有运气成分。</p></div>
     <div class="card"><div class="head"><h2>净值（起点为 1）</h2><div class="legend"><span v-for="l in cut?.lines || []" :key="l.name"><i :style="{background: 'var(' + l.color + ')'}"></i>{{ l.name }}</span></div><span class="gap"></span><span class="form"><input type="date" v-model="range.a" :min="d.dates[0]" :max="d.dates.at(-1)" aria-label="开始日期"><span>至</span><input type="date" v-model="range.b" :min="d.dates[0]" :max="d.dates.at(-1)" aria-label="结束日期"></span></div>
       <template v-if="cut"><chart :make="curve" :dep="cut" :height="300" label="策略、沪深300 和全市场等权的净值曲线"/><table><thead><tr><th>所选区间</th><th class="r">总收益</th><th class="r">年化<tip k="年化收益"/></th><th class="r">最大回撤<tip k="最大回撤"/></th></tr></thead><tbody><tr v-for="x in cut.stats" :key="x.name"><td>{{ x.name }}</td><td class="r">{{ chg(x.total) }}</td><td class="r">{{ chg(x.annual) }}</td><td class="r">{{ pct(x.dd) }}</td></tr></tbody></table><p class="muted small" style="margin-top:6px">“策略”是 {{ d.repeats }} 遍模拟（每遍随机漏掉一部分候选股）的平均，所以比实际操作平滑；单独一遍的平均最大回撤是 {{ pct(d.variants[0].max_drawdown) }}，最差 {{ pct(d.variants[0].worst_drawdown) }}。“全市场等权”指每只股票都买一样多，不计费用，实际很难做到。</p></template><p class="empty" v-else>区间太短，请至少选一个月。</p></div>
     <div class="cols"><div class="card c5"><h2>逐条对照合格线</h2><table><thead><tr><th>要求</th><th class="r">合格线</th><th class="r">结果</th><th></th></tr></thead><tbody><tr v-for="x in d.verdict" :key="x.item"><td>{{ x.item }}</td><td class="r">{{ line(x) }}</td><td class="r">{{ val(x) }}</td><td><span class="tag" :class="x.pass ? 'good' : 'bad'">{{ x.pass ? '✓ 达到' : '✗ 未达到' }}</span></td></tr></tbody></table></div>
@@ -158,15 +162,23 @@ export const Settings = {
     const theme = (t) => { window.setTheme(t); save({ theme: t }, "已切换"); };
     const auto = async (on) => { busy.value = true; await attempt(async () => toast((await api("schedule/" + on, {})).text)); busy.value = false; s.reload(); };
     const backup = () => attempt(async () => toast("已备份到 " + (await api("backup", {})).path));
-    return { s, f, save, ai, theme, auto, backup, busy, store, ...fmt };
+    const restore = async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file || !confirm(`用“${file.name}”覆盖现在的账本、自选、持仓和设置？\n现在的内容会先自动备份一份。`)) return;
+      const d = await attempt(() => api("restore", file));
+      if (d) { toast("已恢复。原来的内容备份在 " + d.kept + (store.settings?.ai_ready ? "。大模型密钥可能要重新填写" : "")); store.version++; s.reload(); }
+    };
+    return { s, f, save, ai, theme, auto, backup, restore, busy, store, ...fmt };
   },
   template: `<div class="page" style="max-width:860px"><h1>设置</h1><load :s="s" v-slot="{ d }">
     <div class="card"><h2>投入股市的总资金</h2><p class="muted">用来计算每只买多少股。只保存在这台电脑上。</p><form class="form" style="margin-top:8px" @submit.prevent="save({ capital: f.capital })"><label>金额（元）<input type="number" min="1000" step="any" v-model.number="f.capital" style="width:160px"></label><button class="btn main-btn">保存</button></form></div>
     <div class="card"><h2>每天自动更新</h2><template v-if="d.auto.supported"><p class="muted">每天 21:15 在后台更新，关机错过会在开机后补上。概念名单、资金流和新闻只能当天获取，坚持每天更新，积累的数据才有用。</p><p style="margin:8px 0"><span class="tag" :class="d.auto.on ? 'good' : ''">{{ d.auto.on ? '✓ 已开启' : '未开启' }}</span></p><button class="btn" :disabled="busy" @click="auto(!d.auto.on)">{{ d.auto.on ? '关闭' : '开启' }}</button></template><p class="muted" v-else>{{ d.auto.detail }}</p></div>
     <div class="card"><h2>外观</h2><seg style="margin-top:8px" :model-value="d.theme" @update:model-value="theme" :options="[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]"/></div>
-    <div class="card"><h2>备份</h2><p class="muted">备份账本、自选、持仓和设置。行情可以重新下载，不包含在内。</p><button class="btn" style="margin-top:8px" @click="backup">立即备份</button></div>
+    <div class="card"><h2>备份</h2><p class="muted">备份账本、自选、持仓和设置。行情可以重新下载，不包含在内。</p><button class="btn" style="margin-top:8px" @click="backup">立即备份</button> <label class="btn" style="display:inline-block">从备份恢复……<input type="file" accept=".zip" hidden @change="restore"></label></div>
     <div class="card"><h2>大模型（可选）</h2><p class="muted">默认关闭。填写后，可以把个股体检和政策新闻写成通顺的文字。它不选股、不改得分。使用时会把公开的行情统计、公告和新闻标题发给你填的服务商，不发送持仓和资金；费用由服务商向你收取。</p>
       <form class="form" style="margin-top:8px" @submit.prevent="ai"><label style="flex:1 1 260px">接口地址（兼容 OpenAI 格式）<input type="text" v-model="f.ai_url" placeholder="https://……/v1"></label><label>模型名<input type="text" v-model="f.ai_model"></label><label>密钥<input type="password" v-model="f.ai_key" autocomplete="off" :placeholder="d.ai_ready ? '已保存，不改可留空' : ''"></label><button class="btn main-btn">保存</button><button type="button" class="btn" v-if="d.ai_ready" @click="save({ ai_key: '' }, '已删除密钥')">删除密钥</button></form><p style="margin-top:8px"><span class="tag" :class="d.ai_ready ? 'good' : ''">{{ d.ai_ready ? '✓ 已启用' : '未启用' }}</span></p></div>
-    <div class="card"><h2>数据目录</h2><p class="num" style="word-break:break-all">{{ d.folder }}</p><p class="muted small">软件版本 {{ store.status?.version }}</p></div>
+    <div class="card"><h2>数据目录</h2><p class="num" style="word-break:break-all">{{ d.folder }}</p></div>
+    <div class="card"><h2>关于</h2><p><b>{{ d.disclaimer }}</b></p><p class="muted">选股结果来自历史统计，过去有效不代表将来有效。数据来自公开网站，可能有延迟或错误。买卖由自己决定，盈亏自行承担。</p><p class="muted small" style="margin-top:6px">版本 {{ store.status?.version }}　<a-link url="https://github.com/ghostgorge/stock/releases">查看新版本</a-link>　<a-link url="https://github.com/ghostgorge/stock/blob/master/docs/使用说明.md">使用说明</a-link></p></div>
   </load></div>`,
 };

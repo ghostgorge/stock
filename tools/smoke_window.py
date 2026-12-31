@@ -31,8 +31,14 @@ def wait(window, js: str, seconds: float = 40) -> bool:
 
 def walk(window) -> None:
     try:
-        if not wait(window, "!!document.querySelector('nav.side')"):
+        if not wait(window, "!!document.querySelector('.welcome form')"):
             problems.append("页面没有显示出来")
+            return
+        window.evaluate_js("document.querySelector('.welcome .check input').click()")
+        time.sleep(0.3)
+        window.evaluate_js("document.querySelector('.welcome .main-btn').click()")
+        if not wait(window, "!!document.querySelector('nav.side')"):
+            problems.append("首次向导没有完成")
             return
         window.evaluate_js("window.__bad = []; addEventListener('error', e => __bad.push(e.message)); "
                            "addEventListener('unhandledrejection', e => __bad.push(String(e.reason)))")

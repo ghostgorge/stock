@@ -1,6 +1,7 @@
 """路径、时间和全局常量。"""
 
 import os
+import shutil
 from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -23,15 +24,50 @@ INDEXES = {
 }
 
 
+def home() -> Path:
+    """默认的数据目录。location.txt 也放在这里，记着数据搬到了哪里。"""
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "stock-data"
+    return Path.home() / ".stock-data"
+
+
 def data_dir() -> Path:
-    """数据目录。可用环境变量 STOCK_DATA_DIR 改到其他盘。"""
+    """数据目录。依次看环境变量 STOCK_DATA_DIR、首次使用时选的位置、默认位置。"""
+    note = home() / "location.txt"
     if custom := os.environ.get("STOCK_DATA_DIR"):
         d = Path(custom)
-    elif os.name == "nt":
-        d = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "stock-data"
     else:
-        d = Path.home() / ".stock-data"
-    d.mkdir(parents=True, exist_ok=True)
+        d = Path(note.read_text(encoding="utf-8").strip()) if note.exists() else home()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(f"数据目录 {d} 打不开（{e.strerror}）。如果放在移动硬盘上，请先接好；想换位置，请删除 {note}") from e
+    return d
+
+
+def move_to(target: str) -> Path:
+    """选择数据放在哪里。只在还没下载行情时可用，免得留下两份数据。"""
+    if os.environ.get("STOCK_DATA_DIR"):
+        raise RuntimeError("已用环境变量 STOCK_DATA_DIR 指定位置，请在那里修改")
+    d = Path(target.strip()).expanduser()
+    if not target.strip() or not d.is_absolute():
+        raise ValueError("请填写完整的文件夹路径，如 D:\\stock-data")
+    old = data_dir()
+    if (old / "market.duckdb").exists():
+        raise RuntimeError("已经下载过数据，不能在这里换位置")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as e:
+        raise RuntimeError(f"这个文件夹不能写入：{e.strerror}") from e
+    home().mkdir(parents=True, exist_ok=True)
+    (home() / "location.txt").write_text(str(d), encoding="utf-8")
+    if d.resolve() != old.resolve():  # 已经填过的设置一起带走
+        for name in ("user.sqlite", "ledger.sqlite"):
+            if (old / name).exists() and not (d / name).exists():
+                shutil.copy2(old / name, d / name)
     return d
 
 

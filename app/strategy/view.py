@@ -2,6 +2,7 @@
 
 import pandas as pd
 
+from app import DISCLAIMER
 from app.strategy.pick import Advice, Day, dimensions, highlights
 from app.strategy.score import Model
 
@@ -42,7 +43,7 @@ def day_text(r: Day, model: Model, buy: list[Advice], watch: list[Advice], names
     out += ["", f"合计约 {total:,.0f} 元，占 {total / capital:.0%}。" if buy else "",
             f"卖出规则：得分跌出前 {1 - model.exit_pct:.0%}、触发一票否决、或持满 {model.hold} 个交易日，次日开盘卖出。"
             + ("" if model.stop else "没有价格止损，单只最多可能亏掉全部投入。"),
-            "以上由历史数据统计得出，不构成投资建议。" + ("该策略尚未达到全部合格线。" if model.status != "已验证" else "")]
+            f"以上由历史数据统计得出。{DISCLAIMER}" + ("该策略尚未达到全部合格线。" if model.status != "已验证" else "")]
     return "\n".join(x for i, x in enumerate(out) if x or i < len(out) - 3)
 
 

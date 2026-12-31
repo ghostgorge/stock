@@ -87,7 +87,7 @@ def main() -> None:
     months["仓位"] = pd.concat([r.invested for r in first], axis=1).mean(axis=1).groupby(lambda x: f"{x:%Y-%m}").mean().to_numpy()
     out = {"period": period, "version": model.version, "conclusion": conclusion, "ew_annual": ew_annual,
            "total": {c: float(curve[c].iloc[-1] - 1) for c in curve}, "verdict": check.to_dict("records"), "variants": result,
-           "months": months.to_dict("records"), "dates": [f"{x:%Y-%m-%d}" for x in curve.index], "curve": curve.round(4).to_dict("list")}
+           "months": months.to_dict("records"), "dates": [f"{x:%Y-%m-%d}" for x in curve.index], "curve": curve[["策略", "全市场等权"]].round(4).to_dict("list")}  # 指数逐日点位属于行情，不进仓库
     text = json.dumps(out, ensure_ascii=False, default=lambda x: x.item(), indent=None)
     if unseal:
         OUT.write_text(text + "\n", encoding="utf-8")

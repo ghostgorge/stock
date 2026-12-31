@@ -2,6 +2,7 @@
 
 import os
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -9,7 +10,10 @@ from contextlib import suppress
 
 import uvicorn
 
+from app import WINDOWED
 from app.api.server import create
+
+TITLE = "A 股投研"
 
 
 class Bridge:
@@ -18,6 +22,32 @@ class Bridge:
     def open_url(self, url: str) -> None:
         if url.startswith(("https://", "http://")):
             webbrowser.open(url)
+
+    def pick_folder(self) -> str:
+        import webview
+
+        x = webview.windows[0].create_file_dialog(webview.FileDialog.FOLDER)
+        return x[0] if x else ""
+
+
+def first() -> bool:
+    """占用一个系统标记，防止同时打开两个窗口。已经打开时把那个窗口调到前面，返回 False。
+
+    安装程序也靠这个标记判断软件有没有关掉。
+    """
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    k, u = ctypes.windll.kernel32, ctypes.windll.user32
+    k.SetLastError(0)
+    k.CreateMutexW(None, False, "AStockUI")
+    if k.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    if w := u.FindWindowW(None, TITLE):
+        u.ShowWindow(w, 9)
+        u.SetForegroundWindow(w)
+    return False
 
 
 def serve(port: int = 0) -> tuple[uvicorn.Server, str, object]:
@@ -37,23 +67,24 @@ def serve(port: int = 0) -> tuple[uvicorn.Server, str, object]:
 
 def _fatal(e: Exception) -> None:
     """没有命令行窗口时，启动失败也要让人看到原因。"""
-    import sys
     import traceback
 
     from app import config
 
-    log = config.data_dir() / "logs" / "ui.log"
-    log.parent.mkdir(exist_ok=True)
+    log = config.home() / "ui.log"  # 数据目录可能正是打不开的原因，所以固定写在默认位置
+    log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(traceback.format_exc(), encoding="utf-8")
     text = f"打不开软件：{e}\n\n详细原因已写入 {log}"
     print(text)
-    if sys.platform == "win32" and sys.stdout is None:
+    if sys.platform == "win32" and WINDOWED:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, text, "A 股投研", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, text, TITLE, 0x10)
 
 
 def main(browser: bool = False, port: int = 0) -> int:
+    if not browser and not first():
+        return 0
     try:
         server, url, job = serve(port)
     except Exception as e:
@@ -64,7 +95,7 @@ def main(browser: bool = False, port: int = 0) -> int:
         try:
             import webview
 
-            window = webview.create_window("A 股投研", url, width=1360, height=880, min_size=(1000, 640), js_api=Bridge(), text_select=True)
+            window = webview.create_window(TITLE, url, width=1360, height=880, min_size=(1000, 640), js_api=Bridge(), text_select=True)
 
             def closing():
                 if job.state == "进行中":

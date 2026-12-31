@@ -1,19 +1,23 @@
 """本地网页服务。只监听本机，并要求每个请求带上启动时随机生成的令牌，其他网页和程序读不到数据。"""
 
+import os
 import secrets
+import shutil
+import sys
 import threading
 from collections import deque
 from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import config
-from app.api.views import Views, backup
+from app import DISCLAIMER, config
+from app.api.views import Views, backup, restore
 from app.codes import normalize
 from app.user import User
 
@@ -95,6 +99,11 @@ class Settings(BaseModel):
     ai_model: str | None = Field(None, max_length=100)
     ai_key: str | None = Field(None, max_length=400)
     theme: str | None = Field(None, pattern="^(auto|light|dark)$")
+    agreed: str | None = Field(None, max_length=20)
+
+
+class Location(BaseModel):
+    path: str = Field(max_length=400)
 
 
 def create(token: str | None = None, views: Views | None = None) -> FastAPI:
@@ -220,7 +229,22 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
 
         with User() as u:
             s = u.settings()
-        return s | {"auto": schedule.status(), "folder": str(config.data_dir())}
+        return s | {"auto": schedule.status(), "folder": str(config.data_dir()), "disclaimer": DISCLAIMER}
+
+    @app.get("/api/start")
+    def start():
+        """首次使用向导要的内容。"""
+        with User() as u:
+            s = u.settings()
+        d = config.data_dir()
+        return {"agreed": s["agreed"], "capital": s["capital"], "disclaimer": DISCLAIMER, "folder": str(d), "free": shutil.disk_usage(d).free,
+                "can_move": not (d / "market.duckdb").exists() and not os.environ.get("STOCK_DATA_DIR"), "auto": sys.platform == "win32"}
+
+    @app.post("/api/location")
+    def location(x: Location):
+        d = config.move_to(x.path)
+        v.clear()
+        return {"folder": str(d), "free": shutil.disk_usage(d).free}
 
     @app.post("/api/settings")
     def save_settings(s: Settings):
@@ -237,6 +261,17 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
     @app.post("/api/backup")
     def make_backup():
         return {"path": str(backup())}
+
+    @app.post("/api/restore")
+    async def restore_backup(request: Request):
+        if job.state == "进行中":
+            raise RuntimeError("正在更新数据，等更新完成后再恢复")
+        data = await request.body()
+        if len(data) > 200 << 20:
+            raise ValueError("文件过大")
+        kept = await run_in_threadpool(restore, data)
+        v.clear()
+        return {"kept": str(kept)}
 
     @app.post("/api/ai/stock/{code}")
     def ai_stock(code: str):

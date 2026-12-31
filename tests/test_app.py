@@ -4,6 +4,7 @@ import io
 import json
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pandas as pd
@@ -133,12 +134,66 @@ def test_export_and_backup(client, world):
     assert pd.read_excel(io.BytesIO(Path(p).read_bytes()), sheet_name="可以买入")["建议股数"].gt(0).all()
     p = client.post("/api/export/screen", json={"rules": [{"key": "roe_ttm", "min": 1}]}).json()["path"]
     assert "净资产收益率（%）" in pd.read_excel(p).columns
-    import zipfile
-
     get(client, "ledger")
     client.post("/api/watch", json={"code": client.codes[0]})
     with zipfile.ZipFile(client.post("/api/backup").json()["path"]) as z:
         assert set(z.namelist()) == {"ledger.sqlite", "user.sqlite"}
+
+
+def test_restore_brings_everything_back_and_rejects_bad_files(client):
+    from app.service import record
+    from app.tracking.ledger import Ledger
+
+    with Database(schema=False) as db:
+        record(db)
+    with User() as u:
+        u.add_watch(client.codes[0])
+    saved = Path(client.post("/api/backup").json()["path"]).read_bytes()
+    with User() as u:
+        u.drop_watch(client.codes[0])
+        u.add_watch(client.codes[1])
+    r = client.post("/api/restore", content=saved)
+    assert r.status_code == 200, r.text
+    with User() as u, Ledger() as book:
+        assert [x["code"] for x in u.watch()] == [client.codes[0]]
+        assert len(book.picks()) and book.verify() is None
+    now = client.post("/api/restore", content=Path(r.json()["kept"]).read_bytes())  # 恢复前的内容也留着，能再换回来
+    assert now.status_code == 200
+    with User() as u:
+        assert [x["code"] for x in u.watch()] == [client.codes[1]]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("user.sqlite", b"broken")
+    other = io.BytesIO()
+    with zipfile.ZipFile(other, "w") as z:
+        z.writestr("../evil.txt", b"x")
+    for bad in (b"hello", buf.getvalue(), other.getvalue(), saved[: len(saved) // 2]):
+        assert client.post("/api/restore", content=bad).status_code == 400
+    with User() as u:
+        assert [x["code"] for x in u.watch()] == [client.codes[1]]
+
+
+def test_first_run_chooses_folder(tmp_path, monkeypatch):
+    monkeypatch.delenv("STOCK_DATA_DIR", raising=False)
+    monkeypatch.setattr(config, "home", lambda: tmp_path / "home")
+    with TestClient(server.create("t"), base_url="http://127.0.0.1", headers={"x-token": "t"}) as c:
+        s = c.get("/api/start").json()
+        assert s["agreed"] == "" and s["can_move"] and "不构成任何投资建议" in s["disclaimer"]
+        c.post("/api/settings", json={"capital": 50_000})
+        assert c.post("/api/location", json={"path": "relative/path"}).status_code == 400
+        r = c.post("/api/location", json={"path": str(tmp_path / "别的 盘")})
+        assert r.status_code == 200 and config.data_dir() == tmp_path / "别的 盘"
+        assert c.post("/api/settings", json={"agreed": "1.0"}).json() == {"ok": True}
+        s = c.get("/api/start").json()
+        assert s["agreed"] == "1.0" and s["capital"] == 50_000 and s["folder"] == str(tmp_path / "别的 盘")
+        (config.data_dir() / "market.duckdb").write_bytes(b"")
+        assert not c.get("/api/start").json()["can_move"]
+        assert c.post("/api/location", json={"path": str(tmp_path / "x")}).status_code == 409
+
+
+def test_sealed_result_is_shown_as_is(client):
+    s = get(client, "backtest")["sealed"]
+    assert s["conclusion"] == "部分通过" and [x["item"] for x in s["verdict"] if not x["pass"]] == ["盈亏比", "每笔平均收益"]
 
 
 # ---- 更新 ----

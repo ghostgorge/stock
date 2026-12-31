@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app import __version__, config
+from app import DISCLAIMER, __version__, config
 from app.codes import normalize
 from app.data.db import Database
 from app.factors.build import folder, load
@@ -23,6 +23,7 @@ from app.factors.risk import VETO
 from app.news import digest
 from app.news.concepts import flows, members
 from app.risk.sizing import size
+from app.strategy import score
 from app.strategy.pick import LIMITS, Day, advise, check_holding, dimensions, explain, highlights, run_day
 from app.strategy.score import load_model
 from app.user import User
@@ -449,11 +450,14 @@ class Views:
 
     # ---- 回测、账本 ----
     def backtest(self) -> dict:
-        d = json.loads((Path(load_model.__code__.co_filename).parent / "models" / "swing_report.json").read_text(encoding="utf-8"))
+        folder_ = Path(score.__file__).parent / "models"
+        d = json.loads((folder_ / "swing_report.json").read_text(encoding="utf-8"))
         if self.stamp() is not None:
             h = self._market().set_index("date")["hs300"].reindex(pd.to_datetime(d["dates"])).ffill()
             d["hs300"] = (h / h.dropna().iloc[0]).round(4) if h.notna().any() else None
-        return clean(d | {"state": load_model().status})
+        sealed = json.loads((folder_ / "swing_sealed.json").read_text(encoding="utf-8"))
+        return clean(d | {"state": load_model().status, "sealed": {k: sealed[k] for k in ("period", "conclusion", "total", "verdict", "months")}
+                          | {"base": sealed["variants"]["定稿策略"]}})
 
     def ledger(self) -> dict:
         from app.tracking.ledger import Ledger
@@ -490,6 +494,7 @@ class Views:
                                               **{k: f"{n}（{u}）" if u else n for k, (n, u, _) in self.FIELDS.items()}})}
         else:
             raise ValueError("不支持的导出类型")
+        sheets["说明"] = pd.DataFrame({"说明": [DISCLAIMER, "结果来自历史统计，过去有效不代表将来有效。决策和盈亏由使用者自行承担。", f"数据截至 {self.day().day}"]})
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as w:
             for name, d in sheets.items():
@@ -527,7 +532,7 @@ def backup(target: Path | None = None) -> Path:
 
     folder_ = target or config.data_dir() / "backup"
     folder_.mkdir(parents=True, exist_ok=True)
-    out = folder_ / f"stock-backup-{config.now():%Y%m%d-%H%M%S}.zip"
+    out = folder_ / f"stock-backup-{config.now():%Y%m%d-%H%M%S-%f}.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z, tempfile.TemporaryDirectory() as tmp:
         for name in ("ledger.sqlite", "user.sqlite"):
             src = config.data_dir() / name
@@ -538,4 +543,42 @@ def backup(target: Path | None = None) -> Path:
                 b.close()
                 z.write(Path(tmp) / name, name)
     return out
+
+
+def restore(data: bytes) -> Path:
+    """用备份覆盖账本、自选、持仓和设置。先检查备份是否完好，并把现在的内容另存一份，返回它的位置。"""
+    import sqlite3
+    import tempfile
+    import zipfile
+
+    tables = {"user.sqlite": {"settings", "watch", "holdings"}, "ledger.sqlite": {"runs", "picks", "results"}}
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+        found = {i.filename: i for i in z.infolist()}
+    except zipfile.BadZipFile as e:
+        raise ValueError("这不是本软件的备份文件") from e
+    if not found or not found.keys() <= tables.keys():
+        raise ValueError("这不是本软件的备份文件")
+    if sum(i.file_size for i in found.values()) > 1 << 30:
+        raise ValueError("备份文件过大，可能已损坏")
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in found:
+            (Path(tmp) / name).write_bytes(z.read(name))
+            con = sqlite3.connect(Path(tmp) / name)
+            try:
+                ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            except sqlite3.DatabaseError:
+                ok, have = False, set()
+            finally:
+                con.close()
+            if not ok or not tables[name] <= have:
+                raise ValueError("备份文件已损坏，没有恢复")
+        kept = backup()
+        for name in found:
+            a, b = sqlite3.connect(Path(tmp) / name), sqlite3.connect(config.data_dir() / name)
+            a.backup(b)
+            a.close()
+            b.close()
+    return kept
 

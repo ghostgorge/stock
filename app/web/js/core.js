@@ -5,8 +5,8 @@ export const store = Vue.reactive({ page: "today", arg: null, version: 0, status
 export async function api(path, body, method) {
   const r = await fetch("/api/" + path, {
     method: method || (body !== undefined ? "POST" : "GET"),
-    headers: { "x-token": token, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: { "x-token": token, ...(body !== undefined ? { "content-type": body instanceof Blob ? "application/octet-stream" : "application/json" } : {}) },
+    body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined,
   }).catch(() => { throw new Error("连不上软件后台，请重新打开软件"); });
   const d = await r.json().catch(() => ({ error: "后台返回的内容看不懂" }));
   if (!r.ok) throw new Error(d.error || "出错了");

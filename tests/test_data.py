@@ -342,8 +342,8 @@ def test_schedule_script_quotes_paths():
     from pathlib import Path
 
     from app.schedule import script
-    s = script("install", "21:15", Path("C:/Py/python.exe"), Path("D:/it's 股票"))
-    assert "-WorkingDirectory 'D:/it''s 股票'" in s.replace("\\", "/") and "-StartWhenAvailable" in s
+    s = script("install", "21:15", Path("C:/Py/python.exe"), "-m app update", Path("D:/it's 股票"))
+    assert "-WorkingDirectory 'D:/it''s 股票'" in s.replace("\\", "/") and "-StartWhenAvailable" in s and "-Argument '-m app update'" in s
 
 
 # ---- P2 数据步骤 ----

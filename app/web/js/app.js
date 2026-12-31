@@ -1,5 +1,6 @@
 import { store, api, attempt, toast, go } from "./core.js";
 import * as ui from "./ui.js";
+import { Welcome } from "./welcome.js";
 import { Today, Pick, Screen, StockPage } from "./pages1.js";
 import { Hot, Policy, Mine, Backtest, Book, Learn, Settings } from "./pages2.js";
 
@@ -34,8 +35,9 @@ const Search = {
 };
 
 const App = {
-  components: { SearchBox: Search },
+  components: { SearchBox: Search, Welcome },
   setup() {
+    const start = Vue.ref(null);
     const log = Vue.ref(false), scroll = Vue.ref(null), box = Vue.ref(null);
     const refresh = () => attempt(async () => { store.status = await api("status"); });
     let polling = false;
@@ -60,6 +62,7 @@ const App = {
       if (j.state !== "完成") log.value = true;
     };
     Vue.onMounted(async () => {
+      start.value = await attempt(() => api("start")) || { agreed: "?" };
       await refresh();
       const s = await attempt(() => api("settings"));
       if (s) { store.settings = s; window.setTheme(s.theme); }
@@ -74,14 +77,15 @@ const App = {
       const s = store.status;
       return !s ? "" : s.empty ? "还没有数据" : `数据截至 ${s.day}` + (!s.ready ? "，体检未通过" : s.stale ? `，应有 ${s.want}` : "");
     });
-    return { store, PAGES, view, go, update, log, scroll, box, dataNote };
+    const agreed = async () => { start.value = { agreed: "1" }; store.settings = await attempt(() => api("settings")); };
+    return { start, agreed, store, PAGES, view, go, update, log, scroll, box, dataNote };
   },
-  template: `<div class="shell"><nav class="side" aria-label="页面"><div class="brand">A 股投研</div><button v-for="p in PAGES" :key="p[0]" :aria-current="store.page === p[0] ? 'page' : null" @click="go(p[0])">{{ p[1] }}</button><p class="foot">结果来自历史统计，不保证将来有效，不构成投资建议。</p></nav>
+  template: `<div class="boot" v-if="!start">正在打开……</div><welcome v-else-if="!start.agreed" :d="start" @done="agreed"/><div class="shell" v-else><nav class="side" aria-label="页面"><div class="brand">A 股投研</div><button v-for="p in PAGES" :key="p[0]" :aria-current="store.page === p[0] ? 'page' : null" @click="go(p[0])">{{ p[1] }}</button><p class="foot">仅供学习参考，不构成投资建议。结果来自历史统计，不保证将来有效。</p></nav>
   <div class="main"><header class="top"><search-box/><span class="gap"></span><span class="small" :class="store.status?.stale || store.status?.ready === false ? 'tag warn' : 'muted'">{{ dataNote }}</span><button class="btn" :class="{'main-btn': store.status?.stale}" :disabled="store.job?.state === '进行中'" @click="update">{{ store.job?.state === '进行中' ? '更新中……' : '更新数据' }}</button></header>
   <div class="progress" v-if="store.job?.state === '进行中' || log" role="status"><span class="spin" v-if="store.job?.state === '进行中'"></span><span class="text">{{ store.job?.state === '进行中' ? store.job.lines.at(-1) || '开始更新' : '上次更新：' + store.job?.state }}</span><button class="btn sm" @click="log = !log">{{ log ? '收起' : '查看过程' }}</button></div>
   <pre class="log" ref="box" v-if="log">{{ store.job?.lines.join('\\n') }}</pre>
   <div class="scroll" ref="scroll"><component :is="view" :key="store.page"/></div></div>
-  <div class="toast" v-if="store.toast" role="status">{{ store.toast }}</div></div>`,
+  </div><div class="toast" v-if="store.toast" role="status">{{ store.toast }}</div>`,
 };
 
 const app = Vue.createApp(App);

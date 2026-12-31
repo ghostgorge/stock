@@ -1,0 +1,91 @@
+name: 安装包
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "*.md", "research/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e . "pyinstaller==6.*"
+      - run: pyinstaller packaging/astock.spec --noconfirm
+      - name: 检查运行库是否齐全
+        shell: pwsh
+        run: |
+          $have = (Get-ChildItem dist/AStock -Recurse -File).Name
+          'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'python312.dll', 'mini_racer.dll', 'WebView2Loader.dll' | ForEach-Object {
+            if ($have -notcontains $_) { throw "缺少 $_" } }
+          (Get-ChildItem dist/AStock/licenses -Directory).Name -join ' '
+      - name: 下载 WebView2 安装器并核对签名
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile dist/MicrosoftEdgeWebview2Setup.exe
+          $s = Get-AuthenticodeSignature dist/MicrosoftEdgeWebview2Setup.exe
+          if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw '签名不对' }
+      - name: 生成安装包
+        shell: pwsh
+        run: |
+          $v = python -c "import app; print(app.__version__)"
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -ne "v$v") { throw "标签与版本号 $v 不一致" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$v" packaging\installer.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $f = Get-Item "dist/AStock-Setup-$v.exe"
+          "$((Get-FileHash $f).Hash.ToLower())  $($f.Name)" | Tee-Object dist/SHA256SUMS.txt
+          '{0:N0} MB' -f ($f.Length / 1MB)
+      - name: 生成检查用的假数据
+        run: python -c "from pathlib import Path; from tools.demo import make; make(Path('demo'))"
+        env:
+          PYTHONUTF8: "1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AStock-Setup
+          path: |
+            dist/AStock-Setup-*.exe
+            dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo
+          path: demo
+          retention-days: 1
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+      - run: npm install --no-save --prefix packaging playwright-core
+      - name: 安装、使用、升级、卸载
+        shell: pwsh
+        run: packaging/check.ps1 -Setup (Get-Item AStock-Setup/AStock-Setup-*.exe).FullName -Demo (Resolve-Path demo).Path
+  full:
+    # 真的下载全部行情，约 2 小时。提交说明里写 [完整检查] 才运行，避免频繁访问源站
+    if: contains(github.event.head_commit.message, '[完整检查]')
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AStock-Setup
+          path: AStock-Setup
+      - run: npm install --no-save --prefix packaging playwright-core
+      - name: 下载真实数据并选股
+        shell: pwsh
+        run: packaging/check.ps1 -Setup (Get-Item AStock-Setup/AStock-Setup-*.exe).FullName -Full

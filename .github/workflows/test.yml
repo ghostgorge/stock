@@ -20,7 +20,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
-      - run: ruff check app tests tools
+      - run: ruff check app tests tools packaging
       - run: pytest -q
       - name: Windows 计划任务
         if: runner.os == 'Windows'

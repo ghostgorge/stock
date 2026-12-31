@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from app import config
+from app import DISCLAIMER, FROZEN, config
 from app.codes import normalize
 
 
@@ -233,7 +233,7 @@ def schedule(a) -> int:
 
     if sys.platform != "win32":
         print("只支持 Windows。将要执行的命令：")
-        print(task.script(a.action, a.time, Path(sys.executable), Path(__file__).resolve().parent.parent))
+        print(task.script(a.action, a.time, *task.command()))
         return 1
     try:
         if a.action == "status":
@@ -257,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    p = argparse.ArgumentParser(prog="python -m app", description="A 股投研与选股")
+    p = argparse.ArgumentParser(prog="astock-cli" if FROZEN else "python -m app", description=f"A 股投研与选股。{DISCLAIMER}")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("update", help="更新数据（可随时中断，重跑会续传）")
     s.add_argument("--only", help="只更新指定步骤，逗号分隔，如 news,notices")
