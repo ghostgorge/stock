@@ -17,7 +17,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import DISCLAIMER, config
-from app.api.views import Views, backup, restore
+from app.api.views import Views
+from app.backup import backup, restore
 from app.codes import normalize
 from app.user import User
 
@@ -151,7 +152,7 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
 
     # 数据量不大，普通函数会在线程池里执行，不会互相卡住
     for name, fn in {"status": v.status, "today": v.today, "pick": v.pick, "fields": v.fields, "concepts": v.concepts, "policy": v.policy,
-                     "backtest": v.backtest, "ledger": v.ledger, "holdings": v.holdings}.items():
+                     "backtest": v.backtest, "ledger": v.ledger, "holdings": v.holdings, "replay": v.replay, "accuracy": v.accuracy}.items():
         app.add_api_route(f"/api/{name}", _plain(fn), methods=["GET"])
 
     @app.get("/api/search")
@@ -161,6 +162,14 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
     @app.get("/api/stock/{code}")
     def stock(code: str, days: int = 120):
         return v.stock(code, days)
+
+    @app.get("/api/project/{code}")
+    def project(code: str, days: int = 250):
+        return v.project(code, days)
+
+    @app.get("/api/trade/{code}")
+    def trade(code: str, buy: date, sell: date):
+        return v.trade(code, buy, sell)
 
     @app.get("/api/concept")
     def concept(name: str):

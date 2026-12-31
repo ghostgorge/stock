@@ -2,10 +2,11 @@ import { store, api, attempt, toast, go } from "./core.js";
 import * as ui from "./ui.js";
 import { Welcome } from "./welcome.js";
 import { Today, Pick, Screen, StockPage } from "./pages1.js";
+import { Replay } from "./pages3.js";
 import { Hot, Policy, Mine, Backtest, Book, Learn, Settings } from "./pages2.js";
 
 const PAGES = [["today", "今日看板", Today], ["pick", "选股", Pick], ["stock", "个股诊断", StockPage], ["hot", "热点概念", Hot], ["policy", "政策与公告", Policy],
-  ["mine", "自选与持仓", Mine], ["backtest", "回测", Backtest], ["ledger", "跟踪账本", Book], ["learn", "学习中心", Learn], ["settings", "设置", Settings]];
+  ["mine", "自选与持仓", Mine], ["backtest", "回测", Backtest], ["replay", "推演复盘", Replay], ["ledger", "跟踪账本", Book], ["learn", "学习中心", Learn], ["settings", "设置", Settings]];
 
 const Search = {
   setup() {

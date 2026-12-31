@@ -1,6 +1,6 @@
 """模拟账户：从策略定稿后的第一个交易日起，按规则一天天买卖，把每一笔都记下来。
 
-权重只用 2025 年以前的数据算出，所以 2026 年起的每一天都是“当时没见过”的。
+权重只用 2025 年及以前的数据算出，所以 2026 年起的每一天都是“当时没见过”的。
 结果含真实价格，只存在本机的数据目录，不进仓库。
 """
 
@@ -19,7 +19,7 @@ from app.strategy.gate import exposure, market
 from app.strategy.score import Model, load_model
 from app.strategy.train import table
 from app.strategy.universe import AVOID
-from app.strategy.validate import Data, cut, exits, portfolio
+from app.strategy.validate import Data, cut, portfolio
 
 START = date(2026, 1, 1)
 WARMUP = date(2025, 1, 1)  # 判断上市天数和除权需要之前的行情
@@ -57,19 +57,20 @@ def replay(model: Model | None = None, path=None, cash: float = CASH) -> dict:
     for x in first.trades.itertuples():
         b, s = buys.loc[(x.code, x.buy_day)], sells.loc[(x.code, x.sell_day)]
         i, a, z = np.searchsorted(d.p.codes, x.code), *index.get_indexer([x.buy_day, x.sell_day])
-        path_ = d.p.close[a:z + 1, i] / d.p.open[a, i] - 1
-        trades.append({"code": x.code, "buy": f"{x.buy_day}", "sell": f"{x.sell_day}", "days": x.days, "shares": b.shares, "buy_price": b.price,
+        path_ = np.concatenate([d.p.close[a:z, i] / d.p.open[a, i] - 1, [x.ret]], dtype="float64")  # 持有期间每天收盘，加上卖出那一刻
+        trades.append({"code": x.code, "buy": f"{x.buy_day:%Y-%m-%d}", "sell": f"{x.sell_day:%Y-%m-%d}", "days": x.days, "shares": b.shares, "buy_price": b.price,
                        "sell_price": s.price, "amount": b.shares * b.price, "pnl": x.pnl, "ret": x.ret, "best": np.nanmax(path_),
                        "worst": np.nanmin(path_), "reason": _why(d, model, x, i, z)})
     curves = pd.concat([r.equity for r in runs], axis=1)
     mean = curves.pct_change().mean(axis=1).fillna(0).add(1).cumprod()
     ew = equal_weight(d.p)
+    held = first.invested.shift(1).fillna(0).to_numpy() * ew.pct_change().fillna(0).to_numpy()  # 仓位相同，但买的是全市场
     out = {"version": model.version, "cash": cash, "start": str(d.p.days[0]), "end": str(d.p.days[-1]), "stats": stats,
            "dates": [str(x) for x in d.p.days], "equity": (first.equity / cash).round(5).tolist(), "mean": mean.round(5).tolist(),
            "low": (curves.min(axis=1) / cash).round(5).tolist(), "high": (curves.max(axis=1) / cash).round(5).tolist(),
-           "hs300": (d.hs300 / d.hs300.iloc[0]).round(5).tolist(), "ew": ew.round(5).tolist(), "invested": first.invested.round(4).tolist(),
+           "hs300": (d.hs300 / d.hs300.iloc[0]).round(5).tolist(), "ew": ew.round(5).tolist(), "timing": float(np.prod(1 + held) - 1), "invested": first.invested.round(4).tolist(),
            "limit": np.round(d.exposure, 4).tolist(), "trades": trades,
-           "open": first.open.assign(buy_day=first.open["buy_day"].astype(str), ret=first.open["value"] / first.open["cost"] - 1).to_dict("records")}
+           "open": first.open.assign(buy_day=pd.to_datetime(first.open["buy_day"]).dt.strftime("%Y-%m-%d"), ret=first.open["value"] / first.open["cost"] - 1).to_dict("records")}
     return json.loads(json.dumps(out, default=lambda x: x.item()))
 
 
@@ -94,7 +95,7 @@ def refresh(path=None) -> dict:
     last = str(market(path or folder())["date"].iloc[-1].date())
     if f.exists():
         old = json.loads(f.read_text(encoding="utf-8"))
-        if (old["version"], old["end"]) == (model.version, last):
+        if (old["version"], old["end"]) == (model.version, last) and "timing" in old:
             return old
     out = replay(model, path)
     f.write_text(json.dumps(out, ensure_ascii=False), encoding="utf-8")
