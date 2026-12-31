@@ -5,6 +5,11 @@ on:
     tags: ["v*"]
     paths-ignore: ["docs/**", "*.md", "research/**"]
   workflow_dispatch:
+    inputs:
+      do:
+        description: 做什么
+        type: choice
+        options: [只构建, 发布, 完整检查]
 permissions:
   contents: read
 jobs:
@@ -76,9 +81,29 @@ jobs:
           name: screen-${{ matrix.os }}
           path: screen.png
           retention-days: 3
+  release:
+    # 手动运行选“发布”，或推送 v 开头的标签。检查通过才发布，已有同版本时会失败，不会覆盖
+    if: inputs.do == '发布' || startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AStock-Setup
+          path: dist
+      - run: cd dist && sha256sum -c SHA256SUMS.txt
+      - run: |
+          v=$(basename dist/AStock-Setup-*.exe .exe); v=${v#AStock-Setup-}
+          gh release create "v$v" dist/AStock-Setup-*.exe dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "A 股投研 $v" --notes-file packaging/发布说明.md
+        env:
+          GH_TOKEN: ${{ github.token }}
   full:
-    # 真的下载全部行情，约 2 小时。提交说明里写 [完整检查] 才运行，避免频繁访问源站
-    if: contains(github.event.head_commit.message, '[完整检查]')
+    # 真的下载全部行情，约 2 小时。手动运行选“完整检查”，或提交说明里写 [完整检查] 才执行，避免频繁访问源站
+    if: inputs.do == '完整检查' || contains(github.event.head_commit.message, '[完整检查]')
     needs: check
     runs-on: windows-2025
     timeout-minutes: 340
