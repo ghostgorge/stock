@@ -33,7 +33,7 @@ WizardStyle=modern
 VersionInfoVersion={#Version}
 
 [Languages]
-Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktop"; Description: "在桌面放一个图标"
