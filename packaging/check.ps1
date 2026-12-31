@@ -12,12 +12,22 @@ function Run($File, $List) {
   $p = Start-Process $File -ArgumentList $List -PassThru -Wait
   if ($p.ExitCode) { throw "$File 返回 $($p.ExitCode)" }
 }
+function Look {  # 失败时留下现场：日志、进程、截图
+  Get-Content "$env:LOCALAPPDATA\stock-data\ui.log" -ErrorAction SilentlyContinue | Out-Host
+  Get-Process | Where-Object MainWindowTitle | Format-Table Id, ProcessName, MainWindowTitle | Out-Host
+  Get-CimInstance Win32_Process | Where-Object Name -match 'AStock|webview|edge' | ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId) $($_.CommandLine)" } | ForEach-Object { $_.Substring(0, [Math]::Min(700, $_.Length)) } | Out-Host
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $r = [Windows.Forms.SystemInformation]::VirtualScreen
+  $b = [Drawing.Bitmap]::new($r.Width, $r.Height)
+  [Drawing.Graphics]::FromImage($b).CopyFromScreen($r.Location, [Drawing.Point]::Empty, $r.Size)
+  $b.Save("$PWD\screen.png")
+}
 function Click($Mode) {  # 打开真正的软件窗口，用调试端口从外面点
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
   $p = Start-Process "$app\AStock.exe" -PassThru
   try {
     & $node "$PSScriptRoot\check_ui.js" $Mode | Out-Host
-    if ($LASTEXITCODE) { Get-Content "$env:LOCALAPPDATA\stock-data\ui.log" -ErrorAction SilentlyContinue | Out-Host; throw '窗口检查没有通过' }
+    if ($LASTEXITCODE) { Look; throw '窗口检查没有通过' }
     Start-Process "$app\AStock.exe" -Wait   # 再开一次应当只是把原窗口调到前面，然后自己退出
     if ($p.HasExited) { throw '第二次打开影响了第一个窗口' }
     if ((Get-Process AStock).Count -ne 1) { throw '同时开了两个窗口' }

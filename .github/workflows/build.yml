@@ -70,6 +70,12 @@ jobs:
       - name: 安装、使用、升级、卸载
         shell: pwsh
         run: packaging/check.ps1 -Setup (Get-Item AStock-Setup/AStock-Setup-*.exe).FullName -Demo (Resolve-Path demo).Path
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: screen-${{ matrix.os }}
+          path: screen.png
+          retention-days: 3
   full:
     # 真的下载全部行情，约 2 小时。提交说明里写 [完整检查] 才运行，避免频繁访问源站
     if: contains(github.event.head_commit.message, '[完整检查]')
