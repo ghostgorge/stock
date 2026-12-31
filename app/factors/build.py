@@ -192,7 +192,14 @@ def _save(con, sql: str, path: Path, exact: bool = False, **frames) -> int:
     part = path.with_suffix(".part")
     con.execute(f"COPY (SELECT {', '.join(cols)} FROM ({sql})) TO '{part.as_posix()}' "
                 "(FORMAT parquet, PARQUET_VERSION v2, COMPRESSION zstd)")
-    os.replace(part, path)
+    for i in range(20):  # Windows 上界面正在读这个文件时不能替换，稍等再试
+        try:
+            os.replace(part, path)
+            break
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.25)
     for name in frames:
         con.unregister(name)
     return con.execute(f"SELECT count(*) FROM read_parquet('{path.as_posix()}')").fetchall()[0][0]

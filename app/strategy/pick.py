@@ -114,13 +114,15 @@ def check_holding(r: Day, model: Model, code: str) -> str:
     return f"继续持有：得分超过 {p:.0%} 的股票；买入满 {model.hold} 个交易日时卖出"
 
 
-def ledger_rows(r: Day, model: Model, buy: list[Advice]) -> list[dict]:
+def ledger_rows(r: Day, model: Model, buy: list[Advice], extra: dict[str, dict] | None = None) -> list[dict]:
+    """extra：代码 → 附带存档的信息（概念、政策），将来用来检验它们有没有用。"""
     chosen = {a.code for a in buy}
     out = []
     for code, x in r.table.head(TRACKED).iterrows():
         out.append({"code": code, "rank": x["rank"], "score": round(float(x["score"]), 5), "hold": model.hold, "stop": model.stop,
                     "close": float(r.facts.loc[code, "close"]),
-                    "detail": {"维度": {k: round(v, 4) for k, v in dimensions(x).items()}, "建议买入": code in chosen}})
+                    "detail": {"维度": {k: round(v, 4) for k, v in dimensions(x).items()}, "建议买入": code in chosen,
+                               **(extra or {}).get(code, {})}})
     return out
 
 

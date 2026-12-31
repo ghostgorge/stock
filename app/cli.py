@@ -1,51 +1,29 @@
 """命令行：python -m app <命令>"""
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
 from app import config
 from app.codes import normalize
 
-TASK = "StockDailyUpdate"
-
-
-def _logger():
-    """同时写屏幕和日志。每行立即落盘，进程被直接结束也不丢。"""
-    folder = config.data_dir() / "logs"
-    folder.mkdir(exist_ok=True)
-    f = open(folder / f"update-{config.now():%Y%m%d}.log", "a", encoding="utf-8")
-
-    def say(text: str) -> None:
-        print(text, flush=True)
-        f.write(f"{config.now():%H:%M:%S} {text}\n")
-        f.flush()
-
-    return say
-
 
 def update(a) -> int:
+    from app.service import logger, update_all
+
+    say = logger()
+    if not a.only:
+        return 0 if update_all(say, a.workers) else 1
     from app.data.db import Database
     from app.data.update import Sources, Updater
 
-    say = _logger()
     with Database() as db:
-        if not a.only and not db.one("SELECT count(*) FROM daily"):
-            say("首次运行要下载全部历史，通常需要 1.5–2 小时。随时可以关闭，下次会接着下载。")
         src = Sources()
         try:
-            result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(",") if a.only else None)
+            result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(","))
         finally:
             src.close()
-        ready = _report(db, say) if not a.only else True
-        if ready and not a.only:
-            from app.factors.build import build, folder
-
-            if not any(folder().glob("????-??.parquet")):
-                say("\n首次计算因子，约需 10 分钟，占用约 2.5 GB 硬盘。")
-            say("因子计算完成：" + build(db, say=say))
-    return 0 if ready and "失败" not in result.values() else 1
+    return 0 if "失败" not in result.values() else 1
 
 
 def _report(db, say, extra=()) -> bool:
@@ -118,8 +96,9 @@ def factors(a) -> int:
 
     from app.data.db import Database
     from app.factors.build import build
+    from app.service import logger
 
-    say = _logger()
+    say = logger()
     since = config.FACTOR_START if a.all else date.fromisoformat(a.since + "-01") if a.since else None
     with Database() as db:
         if db.meta("ready") == "0":
@@ -132,17 +111,19 @@ def factors(a) -> int:
 def study(a) -> int:
     """检验随机选股、因子、排雷规则。"""
     from app.backtest.study import run
+    from app.service import logger
 
-    run(tuple(a.what) or ("random", "risk", "factors"), say=_logger())
+    run(tuple(a.what) or ("random", "risk", "factors"), say=logger())
     return 0
 
 
 def validate(a) -> int:
     """逐年向前检验当前策略，对照合格线。"""
+    from app.service import logger
     from app.strategy.score import load_model
     from app.strategy.validate import run
 
-    r = run(load_model(), stress=not a.quick, say=_logger())
+    r = run(load_model(), stress=not a.quick, say=logger())
     print(r["verdict"].to_string(index=False))
     return 0
 
@@ -153,10 +134,10 @@ def pick(a) -> int:
 
     from app.codes import normalize
     from app.data.db import Database
-    from app.strategy.pick import advise, check_holding, explain, ledger_rows, run_day
+    from app.service import record
+    from app.strategy.pick import advise, check_holding, explain, run_day
     from app.strategy.score import load_model
     from app.strategy.view import day_text, explain_text
-    from app.tracking.ledger import Ledger
 
     model = load_model(a.strategy)
     with Database() as db:
@@ -175,9 +156,8 @@ def pick(a) -> int:
     if a.date:
         print("\n补看历史日期，不记入账本。")
         return 0
-    plain, _ = advise(r, model, a.capital)  # 账本与个人持仓无关
-    with Ledger() as book:
-        new = book.record(r.day, model.name, model.version, r.level, r.exposure, len(r.table), ledger_rows(r, model, plain))
+    with Database() as db:
+        _, new = record(db, r, model)
     print("\n" + ("已记入跟踪账本。" if new else "今天已经记过，账本不重复记录。"))
     return 0
 
@@ -205,6 +185,34 @@ def track(_) -> int:
     return 0
 
 
+def hot(a) -> int:
+    """概念热点和政策主题。"""
+    from app.data.db import Database
+    from app.news.digest import hot_concepts, policy_heat
+    from app.strategy.pick import latest_day
+
+    with Database() as db:
+        names = dict(db.con.execute("SELECT code, name FROM securities").fetchall())
+        c, p = hot_concepts(db, latest_day(), names=names), policy_heat(db)
+    print("概念热度（只供参考，不参与选股打分）")
+    for x in c.head(a.n).itertuples():
+        lead = "、".join(f"{k['name']}{'（' + str(k['streak']) + ' 连板）' if k['streak'] > 1 else ''}" for k in x.leaders[:3])
+        print(f"{x.heat:>4.0f}  {x.concept}　今日 {x.ret1:+.1%}，5 日 {x.ret5:+.1%}，涨停 {x.limit_up} 只　领涨：{lead}" + (f"　⚠ {x.warn}" if x.warn else ""))
+    print("\n政策主题（近 14 天，按发布级别和时间加权）")
+    for t in p[:a.n]:
+        print(f"{t['heat']:>5.1f}  {t['theme']}（{t['count']} 条）")
+        for i in t["items"][:2]:
+            print(f"         {i['time'][5:10]} [{i['level']}] {i['title']}\n               {i['url']}")
+    return 0
+
+
+def ui(a) -> int:
+    """打开桌面界面。"""
+    from app.desktop import main
+
+    return main(browser=a.browser, port=a.port)
+
+
 def report(a) -> int:
     from app.factors.report import stock_report
 
@@ -219,34 +227,24 @@ def market(a) -> int:
     return 0
 
 
-def schedule_script(action: str, time: str, python: Path, root: Path) -> str:
-    """生成 PowerShell 脚本。错过时间（关机）会在开机后补跑，用电池时也照常运行。"""
-    q = lambda x: "'" + str(x).replace("'", "''") + "'"  # noqa: E731
-    if action == "remove":
-        body = f"Unregister-ScheduledTask -TaskName {TASK} -Confirm:$false"
-    elif action == "status":
-        body = (f"$t = Get-ScheduledTask -TaskName {TASK}; $i = $t | Get-ScheduledTaskInfo; "
-                "$t.Actions | Format-List Execute, Arguments, WorkingDirectory; "
-                "$t.Settings | Format-List StartWhenAvailable, DisallowStartIfOnBatteries; "
-                "$i | Format-List LastRunTime, LastTaskResult, NextRunTime")
-    else:
-        body = (f"$a = New-ScheduledTaskAction -Execute {q(python)} -Argument '-m app update' -WorkingDirectory {q(root)}; "
-                f"$t = New-ScheduledTaskTrigger -Daily -At {q(time)}; "
-                "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries "
-                "-DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew; "
-                f"Register-ScheduledTask -TaskName {TASK} -Action $a -Trigger $t -Settings $s -Force | Out-Null; "
-                f"Write-Output 'OK {time}'")
-    return "$ErrorActionPreference = 'Stop'; " + body
-
-
 def schedule(a) -> int:
     """每天自动更新，积累概念成分和新闻的历史。"""
-    script = schedule_script(a.action, a.time, Path(sys.executable), Path(__file__).resolve().parent.parent)
+    from app import schedule as task
+
     if sys.platform != "win32":
         print("只支持 Windows。将要执行的命令：")
-        print(script)
+        print(task.script(a.action, a.time, Path(sys.executable), Path(__file__).resolve().parent.parent))
         return 1
-    return subprocess.run(["powershell", "-NoProfile", "-Command", script]).returncode
+    try:
+        if a.action == "status":
+            s = task.status()
+            print(s["detail"] or "没有设置自动更新")
+            return 0 if s["on"] else 1
+        print(task.install(a.time) if a.action == "install" else task.remove())
+        return 0
+    except RuntimeError as e:
+        print(e)
+        return 1
 
 
 def _date(text: str):
@@ -289,6 +287,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--date", help="补看历史某天，如 2026-12-30")
     s.add_argument("--strategy", default="swing", help=argparse.SUPPRESS)
     s.set_defaults(fn=pick)
+    s = sub.add_parser("ui", help="打开桌面界面")
+    s.add_argument("--browser", action="store_true", help="用浏览器打开，不用独立窗口")
+    s.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
+    s.set_defaults(fn=ui)
+    s = sub.add_parser("hot", help="概念热点和政策主题")
+    s.add_argument("-n", type=int, default=10)
+    s.set_defaults(fn=hot)
     sub.add_parser("track", help="跟踪账本：历次选股后来涨跌如何").set_defaults(fn=track)
     s = sub.add_parser("validate", help="逐年向前检验策略是否达标")
     s.add_argument("--quick", action="store_true", help="不做参数浮动")

@@ -1,5 +1,6 @@
 """逐年向前检验策略，并对照合格线给出是否达标的结论。"""
 
+import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -119,6 +120,17 @@ def yearly(d: Data, runs: list[Result]) -> pd.DataFrame:
     return pd.DataFrame({k: (1 + v.fillna(0)).groupby(v.index.year).prod() - 1 for k, v in curves.items()})
 
 
+def report(model: Model, d: Data, ew: pd.Series, runs: list[Result], variants: pd.DataFrame, years: pd.DataFrame, check: pd.DataFrame, tried: int) -> dict:
+    """界面“回测”页用的汇总：只有策略自己的净值和统计结果，不含行情。"""
+    daily = pd.concat([r.equity for r in runs], axis=1).pct_change().mean(axis=1).fillna(0)
+    curve = (1 + daily).cumprod()
+    cols = ["variant", "win", "base_win", "mean", "payoff", "held", "annual", "max_drawdown", "annual_low", "annual_high", "worst_drawdown", "invested"]
+    rows = lambda x: json.loads(x.to_json(orient="records", force_ascii=False, double_precision=5))  # noqa: E731
+    return {"name": model.name, "version": model.version, "tried": tried, "repeats": len(runs), "dates": [f"{x:%Y-%m-%d}" for x in curve.index],
+            "curve": [round(float(x), 4) for x in curve], "ew": [round(float(x), 4) for x in ew / ew.iloc[0]],
+            "variants": rows(variants[cols]), "yearly": rows(years), "verdict": rows(check)}
+
+
 def verdict(s: dict, f: dict, ew_annual: float, q: float) -> pd.DataFrame:
     """逐条对照合格线。"""
     rows = [
@@ -209,5 +221,7 @@ def run(model: Model, out: Path | None = None, stress: bool = True, say=print) -
     weights, trained = train(study.t, study.ret, study.p.days, np.datetime64("2026-01-01"))
     result["model"] = replace(model, weights=weights, trained=trained, status="已验证" if check["pass"].all() else "观察中")
     result["model"].save(out / f"model_{model.version}.json")
+    text = json.dumps(report(model, d, ew, runs, result["variants"], result["yearly"], check, tried), ensure_ascii=False)
+    (out / f"report_{model.version}.json").write_text(text, encoding="utf-8")
     say(f"试过 {tried} 种策略；{'全部达标' if check['pass'].all() else '未达标：' + '、'.join(check.loc[~check['pass'], 'item'])}")
     return result

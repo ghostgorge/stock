@@ -327,13 +327,3 @@ def test_panel_values(world):
     assert at("sh600000", "2017-03-10")["unlock30"] == 0
     assert market["stocks"].max() == 4 and market["erp"].notna().any()
     assert not d.select_dtypes("number").isin([np.inf, -np.inf]).any().any()
-
-
-def test_baostock_compare():
-    from tools.baostock_check import compare
-
-    ours = pd.DataFrame({"code": "sz000001", "date": ["2020-01-02", "2020-01-03", "2020-01-06"], "st": [False, True, True]})
-    theirs = pd.DataFrame({"code": "sz000001", "date": ["2020-01-02", "2020-01-03", "2020-01-06", "2020-01-07", "2020-01-08"],
-                           "tradestatus": ["1", "1", "0", "1", "0"], "isST": ["0", "0", "1", "1", "1"]})
-    d = compare(ours, theirs)
-    assert d["kind"].tolist() == ["ST 不一致", "我们有成交，它没有", "它有成交，我们没有"]

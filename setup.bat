@@ -10,5 +10,8 @@ if errorlevel 1 (
 )
 :deps
 .venv\Scripts\python -m pip install -e . || (echo Install failed. Check the network and run this file again. & pause & exit /b 1)
-.venv\Scripts\python -m app update %*
-pause
+if not "%~1"=="" (
+  .venv\Scripts\python -m app %*
+  exit /b
+)
+call start.bat

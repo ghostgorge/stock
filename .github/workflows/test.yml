@@ -11,7 +11,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,3 +32,6 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: call setup.bat --help < nul
+      - name: 桌面窗口
+        if: runner.os == 'Windows'
+        run: python -m tools.smoke_window

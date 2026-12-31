@@ -3,6 +3,7 @@
 原则：只存不复权价格和原始因子，复权价、换手率、昨收都由视图现算，避免不同口径混在一起。
 """
 
+import time
 from datetime import date
 from pathlib import Path
 
@@ -107,15 +108,21 @@ FROM finance;
 
 
 class Database:
-    def __init__(self, path: Path | str | None = None, read_only: bool = False):
+    def __init__(self, path: Path | str | None = None, read_only: bool = False, schema: bool = True):
+        """schema=False：只读取，不碰表结构。更新正在另一个线程里进行时，界面用这种方式打开。"""
         self.path = str(path or data_dir() / "market.duckdb")
-        try:
-            self.con = duckdb.connect(self.path, read_only=read_only, config={"memory_limit": "3GB"})
-        except duckdb.IOException as e:
-            if "lock" in str(e).lower() or "being used" in str(e).lower():
-                raise RuntimeError("数据库正被另一个窗口使用，请等它完成后再试") from e
-            raise
-        if not read_only:
+        until = time.monotonic() + (15 if schema else 1)  # 界面读一次不到一秒，更新时稍等就能轮到
+        while True:
+            try:
+                self.con = duckdb.connect(self.path, read_only=read_only, config={"memory_limit": "3GB"})
+                break
+            except duckdb.IOException as e:
+                if not any(k in str(e).lower() for k in ("lock", "being used", "另一个程序")):
+                    raise
+                if time.monotonic() > until:
+                    raise RuntimeError("数据库正被另一个窗口使用，请等它完成后再试") from e
+                time.sleep(0.2)
+        if schema and not read_only:
             self.con.execute(SCHEMA)
 
     def close(self) -> None:

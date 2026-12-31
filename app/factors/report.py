@@ -19,7 +19,8 @@ def _multiple(x) -> str:
     return "亏损" if pd.notna(x) and x < 0 else "无数据" if pd.isna(x) or x == 0 else f"{1 / x:.1f}"
 
 
-def stock_report(code: str, day=None) -> str:
+def stock_sections(code: str, day=None) -> tuple[pd.Series, list[tuple[str, list[str]]]]:
+    """个股体检：（当天因子, [(维度, 几句话)]）。"""
     months = sorted(folder().glob("????-??.parquet"))
     if not months:
         raise RuntimeError("还没有因子数据，请先运行 python -m app factors")
@@ -53,6 +54,11 @@ def stock_report(code: str, day=None) -> str:
                  + ("%" if pd.notna(x.inst_net30) else "") + f"，股东户数较上期 {_pct(x.holders_chg)}"]),
         ("风险", [("【一票否决】" if k in VETO else "【注意】") + k for k in bad] or ["没有触发排雷规则"]),
     ]
+    return x, rows
+
+
+def stock_report(code: str, day=None) -> str:
+    x, rows = stock_sections(code, day)
     head = f"{x.code}　{x.industry or '行业未知'}　{x.date:%Y-%m-%d}　收盘 {x.close:.2f}"
     return "\n".join([head, *(f"\n{t}\n" + "\n".join(f"  {i}" for i in items) for t, items in rows)])
 

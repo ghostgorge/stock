@@ -48,6 +48,9 @@ def is_settled(days: list[date], now: datetime) -> bool:
     return now.date() not in days or not (8, 30) <= (now.hour, now.minute) < (config.DATA_READY.hour, 0)
 
 
+NEWS_DAYS = 14  # 新闻联播和公告往回补这么多天，正好够“近两周”的政策热度
+
+
 def quarter_ends(start: date, end: date) -> list[date]:
     out = [date(y, m, d) for y in range(start.year, end.year + 1) for m, d in ((3, 31), (6, 30), (9, 30), (12, 31))]
     return [x for x in out if start <= x <= end]
@@ -692,8 +695,7 @@ class Updater:
             errors.append(str(e))
         end = self.now.date() - timedelta(days=0 if self.now.hour >= 21 else 1)
         done, n = self.db.done("cctv"), 0
-        first = min((date.fromisoformat(k) for k in done), default=end - timedelta(days=2))
-        first = max(first, end - timedelta(days=30))
+        first = end - timedelta(days=NEWS_DAYS)
         for i in range((end - first).days + 1):
             day = first + timedelta(days=i)
             if str(day) in done:
@@ -705,6 +707,7 @@ class Updater:
                 self.db.add("news", d, "INSERT OR IGNORE")
                 self.db.log("cctv", [(str(day), day, "ok", len(d), "")])
                 n += len(d)
+                self.say(f"    新闻联播 {day}：{len(d)} 条")
             except FetchError as e:
                 errors.append(str(e))
         notes.append(f"新闻联播 {n}")
@@ -715,8 +718,7 @@ class Updater:
     def notices(self) -> str:
         """公告按日期取，直到次日（晚间披露的公告日期是第二天）。取完整且已过期的日子不再重取。"""
         done, today = self.db.done("notices"), self.now.date()
-        first = min((date.fromisoformat(k) for k in done), default=today - timedelta(days=4))
-        first = max(first, today - timedelta(days=30))
+        first = today - timedelta(days=NEWS_DAYS)
         got, short = 0, []
         for i in range((today - first).days + 2):
             day = first + timedelta(days=i)
