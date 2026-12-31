@@ -10,7 +10,11 @@ setTimeout(() => fail("超过 3 分钟"), 180e3);
   for (let i = 0; !b; i++) {
     try { b = await chromium.connectOverCDP("http://127.0.0.1:9333"); } catch (e) { if (i > 60) fail("窗口没有打开：" + e.message); await new Promise((r) => setTimeout(r, 1000)); }
   }
-  const p = b.contexts()[0].pages()[0];
+  let p;
+  for (let i = 0; !p; i++) {  // 窗口先出现，网页稍后才建好
+    p = b.contexts().flatMap((c) => c.pages()).find((x) => x.url().startsWith("http://127.0.0.1"));
+    if (!p) { if (i > 80) fail("窗口里没有软件页面"); await new Promise((r) => setTimeout(r, 500)); }
+  }
   p.setDefaultTimeout(40e3);
   const bad = [];
   p.on("pageerror", (e) => bad.push(e.message));
