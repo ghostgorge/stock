@@ -10,6 +10,7 @@ CN = ZoneInfo("Asia/Shanghai")
 HISTORY_START = date(2015, 1, 1)  # 日线和财务的入库起点
 FACTOR_START = date(2016, 1, 1)  # 因子起点，前一年日线用于预热
 DATA_READY = time(17, 0)  # 收盘数据在源站全部就绪的时间
+MAX_GAP = 30  # 漏更新不超过这么多个交易日，就只补漏掉的几天，不重下全部历史
 MIN_COVERAGE = 0.95  # 当日覆盖率低于它就不出信号
 
 INDEXES = {

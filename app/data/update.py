@@ -172,9 +172,17 @@ class Updater:
         gone = [c for c, s in status.items() if s == "不在市"]
         pending = [c for c in listed if c not in done or done[c][0] < self.day]
         appended = 0
-        if pending and self.settled and self.db.meta("daily_day") == str(prev):
-            ready = [c for c in pending if c in done and done[c][0] == prev]
-            fast = self._append(ready)
+        good = date.fromisoformat(self.db.meta("daily_day") or "1900-01-01")  # 全市场都齐的最后一天
+        last = prev if self.settled else self.day  # 当天的一行由快照追加，之前漏掉的几天逐只补
+        ready = [c for c in pending if c in done and done[c][0] >= good]
+        if ready and good < last and good in self._day_set and self.days.index(last) - self.days.index(good) <= config.MAX_GAP:
+            filled = {c for c in ready if done[c] == (last, "filled")}  # 上次补到一半中断的
+            ready = sorted(filled | self._fill([c for c in ready if c not in filled], good, last))
+        elif good != last:
+            ready = []
+        if ready:
+            self._refresh_shares(ready)
+            fast = self._append(ready) if self.settled else set(ready)
             appended = len(fast)
             pending = [c for c in pending if c not in fast]
         todo = pending + [c for c in gone if done.get(c, (None, ""))[1] != "final"
@@ -195,20 +203,87 @@ class Updater:
             raise FetchError(f"覆盖率不足。{note}")
         return note
 
+    def _fill(self, codes: list[str], since: date, until: date) -> set[str]:
+        """只补 since 之后到 until 的日线，不重下全部历史。返回补好的代码，其余的走完整下载。
+
+        价格和成交量用新浪，成交额用腾讯，两家收盘价要一致；除权由东财的涨跌幅反推，另用腾讯的标记补充。
+        """
+        days = [d for d in self.days if since < d <= until]
+        n = sum(since <= d <= self.now.date() for d in self.days) + 1
+        self.say(f"    漏了 {len(days)} 个交易日，只补这几天（{days[0]} 到 {days[-1]}）")
+        out: set[str] = set()
+        buf: list[tuple] = []
+
+        def flush():
+            if not buf:
+                return
+            with self.db.tx():
+                self.db.con.execute("DELETE FROM daily WHERE date > ? AND date <= ? AND code IN (SELECT unnest(?))",
+                                    [since, until, [x[0] for x in buf]])
+                self.db.add("daily", pd.concat([b.assign(code=c, source="新浪") for c, b, _ in buf])[BARS])
+                if parts := [f.assign(code=c) for c, _, f in buf if f is not None]:
+                    self.db.replace("adj_factor", pd.concat(parts), "code")
+                self.db.log("daily", [(c, until, "filled", len(b), "补漏") for c, b, _ in buf])
+            out.update(x[0] for x in buf)
+            buf.clear()
+
+        try:
+            pre = {}
+            for d, p in self._map(self.src.em.preclose, days, workers=3):
+                if isinstance(p, Exception):
+                    raise p
+                pre[pd.Timestamp(d)] = p
+            last = dict(self.db.con.execute(
+                "SELECT code, arg_max(close, date) FROM daily WHERE date <= ? GROUP BY code", [since]).fetchall())
+            fetch = lambda c: self._missing(c, last[c], pre, n)  # noqa: E731
+            for c, r in self._map(fetch, [c for c in codes if c in last], self.workers * 2):  # 两个网站各分一半
+                if isinstance(r, Exception):
+                    continue
+                buf.append((c, *r))
+                if len(buf) >= 200:
+                    flush()
+                    if len(out) % 1000 == 0:
+                        self.say(f"    已补 {len(out)}/{len(codes)}")
+        except FetchError as e:
+            self.say(f"    补漏中断：{e}。剩下的改为完整下载")
+        finally:
+            flush()
+        return out
+
+    def _missing(self, code: str, last: float, pre: dict, n: int) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+        """一只股票漏掉的日线；期间除过权的，连同新的复权因子。对不上就报错，由调用方改走完整下载。"""
+        a = self._clean(self.src.sina.recent(code, n))
+        b = self.src.tencent.recent(code, n)
+        a, b = a[a["date"].isin(list(pre))], b[b["date"].isin(list(pre))]
+        d = a.merge(b, on="date", suffixes=("", "_b"))
+        if not len(a) == len(b) == len(d) or ((d["close"] - d["close_b"]).abs() > 0.004).any():
+            raise FetchError(f"{code} 新浪和腾讯的日线对不上")
+        avg = d["amount"] / d["volume"]
+        if not avg.between(d["low"] * 0.998, d["high"] * 1.002).all():  # 腾讯把北交所的大宗交易也算进成交额
+            raise FetchError(f"{code} 成交额和成交量对不上")
+        before = d["close"].shift(fill_value=last)  # 前一个有成交的交易日的收盘价
+        want = pd.Series([pre[t].get(code) for t in d["date"]], index=d.index, dtype=float)
+        if not (d["ex"] | want.isna() | ((want - before).abs() > 0.006)).any():
+            return d, None
+        f = self.src.sina.factors(code).sort_values("date")
+        at = lambda t: f.loc[f["date"] <= t, "factor"].iloc[-1] if (f["date"] <= t).any() else 1.0  # noqa: E731
+        now = d["date"].map(at)
+        was = now.shift(fill_value=at(min(pre) - pd.Timedelta(days=1)))
+        if ((before * was / now - want).abs() > 0.0151).any():
+            raise FetchError(f"{code} 复权因子和昨收对不上")
+        return d, f
+
     def _append(self, codes: list[str]) -> set[str]:
         """用全市场快照补当天一行；除权和股本变动的股票另外刷新。返回处理成功的代码。"""
         snap = self.snapshot().set_index("code")
         self._verify_snapshot(snap)
         s = snap.loc[snap.index.isin(codes)].copy()
         last = self.db.df("""SELECT code, arg_max(close, date) AS last_close FROM daily GROUP BY code""")
-        cap = self.db.df("SELECT code, arg_max(float_shares, date) AS cap FROM shares WHERE date <= ? GROUP BY code",
-                         [self.day])  # 表里有未来日期的解禁预告
-        s = s.join(last.set_index("code")).join(cap.set_index("code"))
+        s = s.join(last.set_index("code"))
         traded = s["volume"] > 0
         s = s[~traded | s["last_close"].notna()]  # 有成交却没有历史：交给完整下载
         traded = s["volume"] > 0
         ex = s[traded & ((s["preclose"] - s["last_close"]).abs() > 0.004)]
-        moved = s[s["float_shares"].notna() & ((s["float_shares"] / s["cap"] - 1).abs() > 1e-4)]
         old_f = dict(self.db.con.execute(
             "SELECT code, arg_max(factor, date) FROM adj_factor WHERE date < ? GROUP BY code", [self.day]).fetchall())
         factors, bad = [], set()
@@ -222,11 +297,6 @@ class Updater:
                 bad.add(c)  # 因子还没更新或历史不连续，改走完整下载
             else:
                 factors.append(d.assign(code=c))
-        shares = []
-        for c, d in self._map(self.src.sina.shares, list(moved.index)):
-            # 只用快照发现变动，不直接采用它的数值：实测个别股票的快照股本是错的
-            if not isinstance(d, Exception):
-                shares.append(d.assign(code=c))
         s = s[~s.index.isin(bad)]
         rows = s[s["volume"] > 0].reset_index().assign(date=self.day, source="新浪快照")
         with self.db.tx():
@@ -235,10 +305,19 @@ class Updater:
             self.db.add("daily", rows[BARS])
             if factors:
                 self.db.replace("adj_factor", pd.concat(factors), "code")
-            if shares:
-                self.db.replace("shares", pd.concat(shares), "code")
             self.db.log("daily", [(c, self.day, "ok", None, "快照") for c in s.index])
         return set(s.index)
+
+    def _refresh_shares(self, codes: list[str]) -> None:
+        """流通股本变了的股票，重新取股本历史。"""
+        s = self.snapshot().set_index("code")["float_shares"].reindex(codes).dropna()
+        cap = dict(self.db.con.execute("SELECT code, arg_max(float_shares, date) FROM shares WHERE date <= ? GROUP BY code",
+                                       [self.day]).fetchall())  # 表里有未来日期的解禁预告
+        moved = [c for c, x in s.items() if c in cap and abs(x / cap[c] - 1) > 1e-4]
+        # 只用快照发现变动，不直接采用它的数值：实测个别股票的快照股本是错的
+        parts = [d.assign(code=c) for c, d in self._map(self.src.sina.shares, moved) if not isinstance(d, Exception)]
+        if parts:
+            self.db.replace("shares", pd.concat(parts), "code")
 
     def _verify_snapshot(self, snap: pd.DataFrame) -> None:
         """快照不带日期，用成交额最大的 5 只股票的日线反查，确认它确实是目标交易日的。"""

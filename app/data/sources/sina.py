@@ -12,6 +12,7 @@ from app.data.http import FetchError, Http
 COMPANY = "https://finance.sina.com.cn/realstock/company"
 SHARES = "https://stock.finance.sina.com.cn/stock/api/jsonp.php/var%20x=/StockService.getAmountBySymbol"
 CENTER = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
+RECENT = "https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData"
 CONCEPTS = "https://money.finance.sina.com.cn/q/view/newFLJK.php"
 OHLCV = ["open", "high", "low", "close", "volume", "amount"]
 
@@ -74,6 +75,14 @@ class Sina:
         d["date"] = pd.to_datetime(d["date"].astype(str).str[:10])  # 空表也要是日期类型，否则后面按日期处理会报错
         d[OHLCV] = d[OHLCV].astype(float)
         return d.dropna(subset=["date", "close"]).drop_duplicates("date").sort_values("date", ignore_index=True)
+
+    def recent(self, code: str, n: int) -> pd.DataFrame:
+        """最近 n 个交易日的不复权日线，与 bars 完全一致，但没有成交额。"""
+        rows = self.http.json("GET", RECENT, params={"symbol": code, "scale": 240, "ma": "no", "datalen": n})
+        d = pd.DataFrame(rows or [], columns=["day", *OHLCV[:5]]).rename(columns={"day": "date"})
+        d["date"] = pd.to_datetime(d["date"])
+        d[OHLCV[:5]] = d[OHLCV[:5]].astype(float)
+        return d.sort_values("date", ignore_index=True)
 
     def factors(self, code: str) -> pd.DataFrame:
         """后复权因子，只在除权日有记录。"""

@@ -155,6 +155,16 @@ class EastMoney:
         return pd.DataFrame({"date": pd.to_datetime(d["SOLAR_DATE"]).dt.date,
                              "cn10y": pd.to_numeric(d["EMM00166466"], errors="coerce")}).dropna()
 
+    def preclose(self, day: date) -> dict[str, float]:
+        """某日全部 A 股的昨收（除权后），由收盘价和涨跌幅反推。用来发现哪些股票当天除权。"""
+        d = self._all(WEB, reportName="RPT_VALUEANALYSIS_DET", filter=f"(TRADE_DATE='{day}')",
+                      columns="SECURITY_CODE,CLOSE_PRICE,CHANGE_RATE", sortColumns="SECURITY_CODE", sortTypes=1,
+                      source="WEB", client="WEB")
+        if len(d) < 4000:
+            raise FetchError(f"{day} 的涨跌幅只有 {len(d)} 只，不完整")
+        pre = d["CLOSE_PRICE"].astype(float) / (1 + d["CHANGE_RATE"].astype(float) / 100)
+        return {c: p for c, p in zip(d["SECURITY_CODE"].map(_a_share), pre) if c and p == p}
+
     def valuation(self, day: date) -> pd.DataFrame:
         """某日全部 A 股的收盘价、市值、股本、估值和所属行业。"""
         d = self._all(WEB, reportName="RPT_VALUEANALYSIS_DET", filter=f"(TRADE_DATE='{day}')",
