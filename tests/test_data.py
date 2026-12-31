@@ -299,6 +299,32 @@ def test_sina_shares_and_factors():
     assert f["factor"].tolist() == [1.5]
 
 
+def test_stock_without_any_bars_does_not_stop_the_download(db):
+    """全市场总有十几只刚上市或尚未上市的股票没有行情。用真实的解析代码，不能只用假数据源。"""
+    s = Sina(FakeHttp(lambda _: ""))
+    s.decode = lambda _: []
+    empty = s.bars("sz301698")
+    assert empty.empty and pd.api.types.is_datetime64_any_dtype(empty["date"])
+    src = FakeSources(D1)
+    src.sina.names["sz301698"] = "新股"
+    src.sina.cap["sz301698"] = 1e6
+    real = src.sina.bars
+    src.sina.bars = lambda c: empty if c == "sz301698" else real(c)
+    updater(db, src, D1).run()
+    assert db.one("SELECT count(DISTINCT code) FROM daily") >= 2
+    assert db.done("daily")["sz301698"][1] == "empty"
+
+
+def test_one_odd_stock_does_not_stop_the_others(db):
+    src = FakeSources(D1)
+    src.sina.names |= {"sz301698": "怪"}
+    src.sina.cap["sz301698"] = 1e6
+    real = src.sina.bars
+    src.sina.bars = lambda c: None if c == "sz301698" else real(c)
+    updater(db, src, D1).run()
+    assert db.one("SELECT count(DISTINCT code) FROM daily") >= 2 and "sz301698" not in db.done("daily")
+
+
 # ---- 联网 ----
 def fake_session(http, replies):
     class S:

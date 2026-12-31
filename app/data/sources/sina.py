@@ -70,10 +70,8 @@ class Sina:
     def bars(self, code: str) -> pd.DataFrame:
         """不复权日线，股票和指数通用。尚未上市的返回空表。"""
         rows = self.decode(self.http.get(f"{COMPANY}/{code}/hisdata_klc2/klc_kl.js").text)
-        if not rows:
-            return pd.DataFrame(columns=["date", *OHLCV])
         d = pd.DataFrame(rows).reindex(columns=["date", *OHLCV])
-        d["date"] = pd.to_datetime(d["date"].astype(str).str[:10])
+        d["date"] = pd.to_datetime(d["date"].astype(str).str[:10])  # 空表也要是日期类型，否则后面按日期处理会报错
         d[OHLCV] = d[OHLCV].astype(float)
         return d.dropna(subset=["date", "close"]).drop_duplicates("date").sort_values("date", ignore_index=True)
 

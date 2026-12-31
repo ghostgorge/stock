@@ -259,6 +259,8 @@ class Updater:
                     raise
                 except FetchError as e:
                     yield jobs[job], e
+                except Exception as e:  # 一只股票的数据有意外，只算它失败；大面积失败由覆盖率检查拦住
+                    yield jobs[job], FetchError(f"{type(e).__name__}：{e}")
         finally:
             ex.shutdown(cancel_futures=True)
 
