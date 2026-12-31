@@ -21,7 +21,7 @@ def best(title: str) -> str:
 
 
 def test_policy_labels():
-    """盲测记录：词典冻结后抽样、先标注后评分，有主题的政策新闻归类准确率不低于 85%。
+    """第一版的盲测记录：词典冻结后抽样、先标注后评分，有主题的政策新闻归类准确率不低于 85%。
 
     仓库里不存新闻正文，所以记录里保留当时（标题加导语）的判断；下面再只用标题跑一遍现在的词典，防止以后改坏。
     """
@@ -31,7 +31,25 @@ def test_policy_labels():
     assert len(d) >= 100 and d["链接"].str.startswith("https://").all()
     assert set("|".join(d["人工标注"]).split("|")) <= set(BY_NAME)
     assert right(d["程序判断"]) >= 0.85
-    assert right(d["标题"].map(best)) >= 0.62  # 没有导语可读，本来就低；2026-12-31 为 0.655
+    assert right(d["标题"].map(best)) >= 0.62  # 没有导语可读，本来就低
+
+
+def test_policy_labels_2():
+    """第二版的盲测记录：从全部新闻里抽样，漏掉的也算错。记录里是规则冻结时的判断；再只用标题跑现在的规则，防止以后改坏。"""
+    d = pd.read_csv(LABELS.with_name("policy_labels_2.csv"))
+    no = d["人工标注"].isin(["不是政策新闻", "没有对应主题"])
+    assert len(d) == 320 and (~no).sum() == 151
+
+    def score(guess):
+        hit = np.array([g in x.split("|") for g, x in zip(guess, d["人工标注"])])
+        given = np.array(guess) != ""
+        return hit[~no].mean(), int((given & no).sum()), hit[given].mean()
+
+    was = {k: score(d[k].replace("没有归类", "").tolist()) for k in ("旧规则", "新规则")}
+    assert was["旧规则"] == pytest.approx((0.768, 12, 0.892), abs=0.001)
+    assert was["新规则"] == pytest.approx((0.854, 3, 0.963), abs=0.001)
+    right, wrong, shown = score([best(t) if policy.level(t, s) else "" for t, s in zip(d["标题"], d["来源"])])
+    assert right >= 0.75 and wrong <= 5 and shown >= 0.94  # 2026-12-31 为 0.788、1、0.98 左右
 
 
 @pytest.mark.parametrize("title, theme", [
@@ -41,9 +59,31 @@ def test_theme_examples(title, theme):
     assert best(title) == theme
 
 
-def test_level():
-    assert policy.level("中共中央 国务院印发意见", "东方财富") == 4
-    assert policy.level("某公司发布新产品", "东方财富") == 0
+@pytest.mark.parametrize("title, lead, theme", [
+    ("各地举行活动", "参加活动的有农民和学生，现场用人工智能展示。", ""),  # 导语里顺口提到一次，不算
+    ("某省领导在基层调研", "先后看了粮食、芯片、医院和铁路，强调就业、养老和环保。", ""),  # 什么都提到，不算
+    ("李强在某省调研", "了解粮食生产、秋粮收购、种业和农机情况，强调抓好粮食和农业，保障粮食安全。", "农业与粮食"),  # 只讲一件事
+    ("我国产业有新进展", "半导体产能增长，芯片出口增加，集成电路投资加快。", "半导体与电子")])
+def test_themes_need_evidence(title, lead, theme):
+    assert next(iter(policy.themes(title, lead)), "") == theme
+
+
+@pytest.mark.parametrize("title, source, level", [
+    ("中共中央 国务院印发意见", "东方财富", 4), ("某公司发布新产品", "东方财富", 0),
+    ("央行今日开展500亿元7天期逆回购操作", "东方财富", 2), ("商务部：对原产于欧盟的某产品发起反倾销立案调查", "东方财富", 2),
+    ("印度央行将基准利率维持不变", "东方财富", 0), ("美国财政部：第一季度已借款", "东方财富", 0),
+    ("证监会同意某某股份创业板IPO注册", "东方财富", 0), ("江苏出台城市发展行动方案：推动都市圈融合", "东方财富", 1),
+    ("河北印发钢铁产业工作清单", "东方财富", 1), ("《某某产业“十五五”规划》印发：提出新目标", "东方财富", 2),
+    ("中国传统佳节·元宵", "新闻联播", 0), ("我国秋粮收获过半", "新闻联播", 2)])
+def test_level(title, source, level):
+    assert policy.level(title, source) == level
+
+
+def test_daily_routine_counts_once():
+    now = datetime(2026, 1, 10)
+    title = ["央行今日开展500亿元7天期逆回购操作", "央行今日进行620亿元隔夜逆回购操作", "央行：1月12日将开展8000亿元买断式逆回购操作"]
+    d = pd.DataFrame({"title": title, "summary": "", "source": "东方财富", "time": now, "url": "https://example.com", "id": ["1", "2", "3"]})
+    assert policy.heat(policy.classify(d), now)[0]["count"] == 1
 
 
 @pytest.mark.parametrize("title, tone", [
