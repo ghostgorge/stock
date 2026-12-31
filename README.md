@@ -6,7 +6,7 @@
 
 > **本软件仅供学习参考，不构成任何投资建议。** 不承诺收益或胜率，买卖由自己决定，盈亏自行承担。
 
-**当前状态：v1.0，安装包已能自动构建并通过检查，暂未发布，目前从源码运行。** 波段策略标为“**观察中**”：
+**当前状态：v1.0，[下载安装包](https://github.com/ghostgorge/stock/releases/latest)。** 波段策略标为“**观察中**”：
 
 - 2019–2025 年历史检验，13 条合格线达到 12 条，没有跑赢全市场等权 5 个百分点。
 - 2026 年封存检验（事先从没看过的一年），10 条达到 8 条。全年策略 +2.3%，沪深300 −16.3%；盈亏比和每笔平均收益没有达标。
@@ -36,13 +36,12 @@
 
 ## 使用（Windows 10、11）
 
-安装包暂未发布，先从源码运行：
-
-1. 安装 [Python 3.12](https://www.python.org/downloads/)，安装时勾选“Add python.exe to PATH”。
-2. 下载本仓库（Code → Download ZIP）并解压，双击 `setup.bat`，以后双击 `start.bat` 打开。
-3. 打开后点“开始更新”。首次约 1.5–2 小时，需要约 6 GB 空闲硬盘，中途可以关闭，下次接着下载。
+1. 到 [Releases](https://github.com/ghostgorge/stock/releases/latest) 下载 `AStock-Setup-1.0.0.exe`，双击安装。弹出“Windows 已保护你的电脑”时，点“更多信息 → 仍要运行”。
+2. 打开后点“开始更新”。首次约 1.5–2 小时，需要约 6 GB 空闲硬盘，中途可以关闭，下次接着下载。
 
 详见[使用说明](docs/使用说明.md)。
+
+想从源码运行：安装 [Python 3.12](https://www.python.org/downloads/)（勾选“Add python.exe to PATH”），下载本仓库（Code → Download ZIP）并解压，双击 `setup.bat`，以后双击 `start.bat` 打开。
 
 也可以用命令行。安装版用安装目录里的 `astock-cli`，源码版用 `.venv\Scripts\python -m app`，后面加：
 
