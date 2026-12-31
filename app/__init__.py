@@ -5,7 +5,7 @@ import sys
 
 os.environ.setdefault("TQDM_DISABLE", "1")  # 关掉 AkShare 的进度条，必须在导入它之前设置
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 DISCLAIMER = "本软件仅供学习参考，不构成任何投资建议。"
 FROZEN = getattr(sys, "frozen", False)  # 是否为打包后的 exe
 WINDOWED = sys.stdout is None  # 没有命令行窗口

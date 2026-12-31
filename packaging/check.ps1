@@ -29,11 +29,11 @@ function Toasts {  # 通知中心里本软件的通知。系统接口只有旧�
     [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('GhostGorge.AStock') | ForEach-Object { $_.Content.InnerText }
   } | Out-String
 }
-function Click($Mode) {  # 打开真正的软件窗口，用调试端口从外面点
+function Click($Mode, $Folder) {  # 打开真正的软件窗口，用调试端口从外面点
   $env:STOCK_DEBUG_PORT = '9333'
   $p = Start-Process "$app\AStock.exe" -PassThru
   try {
-    & $node "$PSScriptRoot\check_ui.js" $Mode | Out-Host
+    & $node "$PSScriptRoot\check_ui.js" $Mode $Folder | Out-Host
     if ($LASTEXITCODE) { Look; throw '窗口检查没有通过' }
     Start-Process "$app\AStock.exe" -Wait   # 再开一次应当只是把原窗口调到前面，然后自己退出
     if ($p.HasExited) { throw '第二次打开影响了第一个窗口' }
@@ -69,7 +69,9 @@ if ($Full) {
   & $cli factors --since 2026-01 --workers 2 | Select-Object -Last 1   # 会启动子进程
   if ($LASTEXITCODE) { throw '计算因子失败' }
   Remove-Item env:STOCK_DATA_DIR
-  Click empty   # 新用户第一次打开
+  $data = "$env:PUBLIC\新 数据"
+  Click empty $data   # 新用户第一次打开，并把数据换到别的文件夹
+  if ((Get-Content "$env:LOCALAPPDATA\stock-data\location.txt" -Encoding utf8) -ne $data -or -not (Test-Path "$data\user.sqlite")) { throw '数据位置没有换成' }
   $env:STOCK_DATA_DIR = $Demo
   Click demo
   & $cli alert | Out-Host   # 刚才在界面里记了一笔到期的持仓，应当弹出通知

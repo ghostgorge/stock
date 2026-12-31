@@ -1,6 +1,7 @@
 """本地网页服务。只监听本机，并要求每个请求带上启动时随机生成的令牌，其他网页和程序读不到数据。"""
 
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -35,10 +36,29 @@ class Job:
     def __init__(self, views: Views):
         self.views, self.lines, self.state, self.error = views, deque(maxlen=400), "空闲", ""
         self.started = self.finished = None
+        self.step, self.part = 0, None
         self._lock = threading.Lock()
 
     def say(self, text: str) -> None:
-        self.lines.extend(x for x in str(text).split("\n") if x.strip())
+        for x in str(text).split("\n"):
+            if not x.strip():
+                continue
+            self.lines.append(x)
+            if re.match("(完成|跳过|失败)  ", x):
+                self.step, self.part = self.step + 1, None
+            elif m := re.match(r"    .*?(\d+)/(\d+)(?:，预计还需 ([\d.]+) 分钟)?$", x):
+                self.part = int(m[1]), int(m[2]), m[3] and float(m[3])
+
+    def progress(self) -> dict | None:
+        """做到第几步、这一步做了多少。步骤有长有短，“个股日线”约占首次更新的一半以上，所以不折算成总百分比。"""
+        from app.data.update import Updater
+
+        if self.state != "进行中":
+            return None
+        names = [*Updater.NAMES.values(), "体检、算因子和选股"]
+        done, total, left = self.part or (None, None, None)
+        return {"step": min(self.step + 1, len(names)), "steps": len(names), "name": names[min(self.step, len(names) - 1)], "done": done, "total": total,
+                "left": left, "minutes": int((config.now() - self.started).total_seconds() // 60)}
 
     def start(self) -> bool:
         with self._lock:
@@ -46,6 +66,7 @@ class Job:
                 return False
             self.state, self.error, self.started, self.finished = "进行中", "", config.now(), None
             self.lines.clear()
+            self.step, self.part = 0, None
         threading.Thread(target=self._run, daemon=True, name="update").start()
         return True
 
@@ -64,7 +85,7 @@ class Job:
 
     def info(self) -> dict:
         f = lambda t: f"{t:%H:%M:%S}" if t else None  # noqa: E731
-        return {"state": self.state, "lines": list(self.lines), "error": self.error, "started": f(self.started), "finished": f(self.finished)}
+        return {"state": self.state, "lines": list(self.lines), "error": self.error, "progress": self.progress(), "started": f(self.started), "finished": f(self.finished)}
 
 
 class Rule(BaseModel):
@@ -266,7 +287,7 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
             s = u.settings()
         d = config.data_dir()
         return {"agreed": s["agreed"], "capital": s["capital"], "disclaimer": DISCLAIMER, "folder": str(d), "free": shutil.disk_usage(d).free,
-                "can_move": not (d / "market.duckdb").exists() and not os.environ.get("STOCK_DATA_DIR"), "auto": sys.platform == "win32"}
+                "can_move": not config.has_data(d) and not os.environ.get("STOCK_DATA_DIR"), "auto": sys.platform == "win32"}
 
     @app.post("/api/location")
     def location(x: Location):

@@ -167,6 +167,8 @@ class Views:
         def make():
             from app.data.update import target_day
 
+            if not (config.data_dir() / "market.duckdb").exists():
+                return {"ready": False, "want": None, "steps": []}
             with self._db() as db:
                 has = db.one("SELECT count(*) FROM information_schema.tables WHERE table_name = 'daily'") and db.one("SELECT max(date) FROM daily")
                 if not has:

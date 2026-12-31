@@ -22,8 +22,10 @@ setTimeout(() => fail("超过 3 分钟"), 180e3);
   if (await p.$(".welcome form")) {
     if (!(await p.innerText(".welcome")).includes("不构成任何投资建议")) fail("向导里没有免责声明");
     if (!(await p.isDisabled(".welcome .main-btn"))) fail("没有勾选也能开始");
+    await p.waitForTimeout(5000);  // 等后台把状态读完，像真人一样过一会儿才填
     await p.click(".welcome .check input");
-    await p.click(".welcome .main-btn");
+    if (process.argv[3]) await p.fill("#w-dir", process.argv[3]);  // 换一个位置放数据
+    await p.click(mode === "real" ? ".welcome .main-btn" : '.welcome button[name="later"]');
   } else if (mode !== "real") fail("首次打开没有出现向导");
   await p.waitForSelector("nav.side");
   if (!(await p.innerText("nav.side .foot")).includes("不构成投资建议")) fail("侧栏没有免责声明");
@@ -38,6 +40,11 @@ setTimeout(() => fail("超过 3 分钟"), 180e3);
   if (mode === "empty") {
     await p.click('nav.side button:text-is("今日看板")');
     await p.waitForSelector(".steps .main-btn");
+    if (process.argv[3]) {
+      await p.click('nav.side button:text-is("设置")');
+      await p.waitForFunction((x) => document.querySelector(".scroll").innerText.includes(x), process.argv[3]);
+      console.log("数据位置已换到", process.argv[3]);
+    }
   } else {
     await p.click('nav.side button:text-is("选股")');
     await p.click(".scroll table .stock");
