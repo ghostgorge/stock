@@ -46,6 +46,11 @@ def data_dir() -> Path:
     return d
 
 
+def has_data(d: Path) -> bool:
+    """这个文件夹里有没有下载过行情。只有表结构的空库约 0.3 MB，不算；1.0.0 会在默认位置留下一个。"""
+    return sum(f.stat().st_size for f in (d / "market.duckdb", d / "market.duckdb.wal") if f.exists()) > 1e6
+
+
 def move_to(target: str) -> Path:
     """选择数据放在哪里。只在还没下载行情时可用，免得留下两份数据。"""
     if os.environ.get("STOCK_DATA_DIR"):
@@ -54,7 +59,7 @@ def move_to(target: str) -> Path:
     if not target.strip() or not d.is_absolute():
         raise ValueError("请填写完整的文件夹路径，如 D:\\stock-data")
     old = data_dir()
-    if (old / "market.duckdb").exists():
+    if has_data(old) and d.resolve() != old.resolve():
         raise RuntimeError("已经下载过数据，不能在这里换位置")
     try:
         d.mkdir(parents=True, exist_ok=True)

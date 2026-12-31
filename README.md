@@ -36,8 +36,8 @@
 
 ## 使用（Windows 10、11）
 
-1. 到 [Releases](https://github.com/ghostgorge/stock/releases/latest) 下载 `AStock-Setup-1.0.0.exe`，双击安装。弹出“Windows 已保护你的电脑”时，点“更多信息 → 仍要运行”。
-2. 打开后点“开始更新”。首次约 1.5–2 小时，需要约 6 GB 空闲硬盘，中途可以关闭，下次接着下载。
+1. 到 [Releases](https://github.com/ghostgorge/stock/releases/latest) 下载 `AStock-Setup-1.0.1.exe`，双击安装。弹出“Windows 已保护你的电脑”时，点“更多信息 → 仍要运行”。
+2. 打开后填好资金和数据位置，点“开始使用并下载数据”。首次约 1.5–2 小时，需要约 6 GB 空闲硬盘，中途可以关闭，下次接着下载。
 
 详见[使用说明](docs/使用说明.md)。
 

@@ -398,9 +398,8 @@ class Updater:
                 ok += 1
                 if len(buf) >= 100:
                     flush()
-                    if ok % 500 == 0:
-                        left = (time.monotonic() - t) / ok * (len(codes) - ok - failed)
-                        self.say(f"    日线 {ok}/{len(codes)}，预计还需 {left / 60:.0f} 分钟")
+                    left = (time.monotonic() - t) / ok * (len(codes) - ok - failed)
+                    self.say(f"    日线 {ok}/{len(codes)}，预计还需 {left / 60:.0f} 分钟")
         except SourceDown as e:
             error = str(e)
         finally:
@@ -542,7 +541,7 @@ class Updater:
                 self.db.add(name, d)
                 self.db.log(name, [(str(k), self.day, "ok" if len(d) else "empty", len(d), "")])
             rows += len(d)
-            if n % 100 == 0:
+            if n % 20 == 0:
                 self.say(f"    {self.NAMES[name]} {n}/{len(todo)}，预计还需 "
                          f"{(time.monotonic() - t) / n * (len(todo) - n) / 60:.0f} 分钟")
         if failed:

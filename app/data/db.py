@@ -111,6 +111,8 @@ class Database:
     def __init__(self, path: Path | str | None = None, read_only: bool = False, schema: bool = True):
         """schema=False：只读取，不碰表结构。更新正在另一个线程里进行时，界面用这种方式打开。"""
         self.path = str(path or data_dir() / "market.duckdb")
+        if not schema and not Path(self.path).exists():  # 只读取时不能顺手建一个空库，否则会被当成“已经下载过”
+            raise RuntimeError("还没有数据，请先点“更新数据”。首次需要 1.5–2 小时。")
         until = time.monotonic() + (15 if schema else 1)  # 界面读一次不到一秒，更新时稍等就能轮到
         while True:
             try:

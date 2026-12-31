@@ -5,6 +5,7 @@ import json
 import threading
 import time
 import zipfile
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -187,9 +188,41 @@ def test_first_run_chooses_folder(tmp_path, monkeypatch):
         assert c.post("/api/settings", json={"agreed": "1.0"}).json() == {"ok": True}
         s = c.get("/api/start").json()
         assert s["agreed"] == "1.0" and s["capital"] == 50_000 and s["folder"] == str(tmp_path / "别的 盘")
-        (config.data_dir() / "market.duckdb").write_bytes(b"")
+        (config.data_dir() / "market.duckdb").write_bytes(bytes(2_000_000))
         assert not c.get("/api/start").json()["can_move"]
         assert c.post("/api/location", json={"path": str(tmp_path / "x")}).status_code == 409
+
+
+def test_opening_does_not_block_choosing_folder(tmp_path, monkeypatch):
+    """1.0.0 的缺陷：打开软件就建了空库，之后换位置总说“已经下载过数据”，向导走不下去。"""
+    monkeypatch.delenv("STOCK_DATA_DIR", raising=False)
+    monkeypatch.setattr(config, "home", lambda: tmp_path / "home")
+    app = server.create("t")
+    with TestClient(app, base_url="http://127.0.0.1", headers={"x-token": "t"}) as c:
+        app.state.views.warm()
+        assert c.get("/api/start").json()["can_move"] and c.get("/api/status").json()["empty"]
+        assert not (tmp_path / "home" / "market.duckdb").exists()
+        Database(tmp_path / "home" / "market.duckdb").close()  # 1.0.0 已经留下空库的，也要能换
+        assert c.get("/api/start").json()["can_move"]
+        assert c.post("/api/location", json={"path": str(tmp_path / "别的盘")}).status_code == 200
+        assert c.get("/api/status").json()["folder"] == str(tmp_path / "别的盘")
+
+
+def test_progress_shows_step_and_time_left():
+    j = server.Job(None)
+    assert j.info()["progress"] is None
+    j.state, j.started = "进行中", config.now() - timedelta(minutes=65)
+    j.say("首次运行要下载全部历史，通常需要 1.5–2 小时。")
+    assert (j.progress()["step"], j.progress()["name"], j.progress()["minutes"]) == (1, "交易日历", 65)
+    for x in ("完成  交易日历  5秒  共 9039 天", "完成  股票名单  13秒  在市 5587", "    日线 1200/5949，预计还需 48 分钟"):
+        j.say(x)
+    p = j.progress()
+    assert (p["step"], p["name"], p["done"], p["total"], p["left"]) == (3, "个股日线", 1200, 5949, 48)
+    j.say("失败  个股日线  900秒  断网，已完成 1200/5949")
+    assert j.progress()["step"] == 4 and j.progress()["done"] is None
+    for _ in range(40):
+        j.say("跳过  公告  0秒  今天已更新")
+    assert j.progress()["name"] == "体检、算因子和选股"
 
 
 def test_sealed_result_is_shown_as_is(client):
