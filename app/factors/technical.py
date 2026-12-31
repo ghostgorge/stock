@@ -10,6 +10,7 @@ from app.factors import indicators as ta
 from app.rules import limit_pct, limit_price
 
 WARMUP = 520  # 增量计算时，除新增的天数外还要往前多取的行数
+EPS = 1e-9  # 均线恰好相等时，避免浮点误差左右比较结果
 
 
 def technical(d: pd.DataFrame, board: str) -> pd.DataFrame:
@@ -40,8 +41,8 @@ def technical(d: pd.DataFrame, board: str) -> pd.DataFrame:
             "ret120": c / ta.ref(c, 120) - 1, "ret250": c / ta.ref(c, 250) - 1,
             "mom250_20": ta.ref(c, 20) / ta.ref(c, 250) - 1,
             "bias20": c / m[20] - 1, "bias60": c / m[60] - 1, "bias250": c / m[250] - 1,
-            "ma_align": np.where(np.isnan(m[120]), np.nan, (m[5] > m[10]) * 1.0 + (m[10] > m[20])
-                                 + (m[20] > m[60]) + (m[60] > m[120])),
+            "ma_align": np.where(np.isnan(m[120]), np.nan,
+                                 sum((m[a] > m[b] * (1 + EPS)) * 1.0 for a, b in ((5, 10), (10, 20), (20, 60), (60, 120)))),
             "slope20": m[20] / ta.ref(m[20], 5) - 1, "slope60": m[60] / ta.ref(m[60], 20) - 1,
             "macd_dif": dif / c, "macd_dea": dea / c, "macd_hist": hist / c, "macd_cross": ta.since_cross(hist),
             "pdi": pdi, "mdi": mdi, "adx": adx, "rsi14": ta.rsi(c, 14),

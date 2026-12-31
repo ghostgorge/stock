@@ -189,7 +189,8 @@ def _save(con, sql: str, path: Path, exact: bool = False, **frames) -> int:
         else:
             cols.append(name)
     part = path.with_suffix(".part")
-    con.execute(f"COPY (SELECT {', '.join(cols)} FROM ({sql})) TO '{part.as_posix()}' (FORMAT parquet, COMPRESSION zstd)")
+    con.execute(f"COPY (SELECT {', '.join(cols)} FROM ({sql})) TO '{part.as_posix()}' "
+                "(FORMAT parquet, PARQUET_VERSION v2, COMPRESSION zstd)")
     os.replace(part, path)
     for name in frames:
         con.unregister(name)
@@ -252,7 +253,7 @@ def build(db: Database, start: date | None = None, end: date | None = None, work
             a, b = m.start_time.date(), m.end_time.date()
             db.con.execute(f"CREATE OR REPLACE TEMP VIEW price AS SELECT * FROM read_parquet({src}) "
                            f"WHERE date BETWEEN DATE '{a}' AND DATE '{b}'")
-            n += _save(db.con, sql + " ORDER BY date, code", out / f"{m}.parquet")
+            n += _save(db.con, sql + " ORDER BY code, date", out / f"{m}.parquet")
         db.con.execute("DROP VIEW IF EXISTS price")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -11,7 +11,7 @@ WITH x AS (
     count(*) OVER (PARTITION BY date) AS n FROM x
 ), b AS (
   SELECT date, count(*) AS stocks, avg((pct > 0)::INT) AS up_ratio, median(pct) AS median_pct,
-    avg((bias20 > 0)::INT) AS above_ma20, avg((bias60 > 0)::INT) AS above_ma60,
+    avg((bias20 > 1e-6)::INT) AS above_ma20, avg((bias60 > 1e-6)::INT) AS above_ma60,
     avg((high250 > -0.02)::INT) AS new_high, avg((low250 < 0.02)::INT) AS new_low,
     sum(limit_up)::INT AS limit_up, sum(limit_down)::INT AS limit_down, sum(limit_broken)::INT AS limit_broken,
     max(limit_streak)::INT AS max_streak, avg(pct) FILTER (WHERE was_up = 1) AS after_limit_up,

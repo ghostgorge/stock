@@ -32,7 +32,7 @@ def update(a) -> int:
     say = _logger()
     with Database() as db:
         if not a.only and not db.one("SELECT count(*) FROM daily"):
-            say("首次运行要下载全部历史，通常需要 1–1.5 小时。随时可以关闭，下次会接着下载。")
+            say("首次运行要下载全部历史，通常需要 1.5–2 小时。随时可以关闭，下次会接着下载。")
         src = Sources()
         try:
             result = Updater(db, src, workers=a.workers, say=say).run(a.only.split(",") if a.only else None)
@@ -43,7 +43,7 @@ def update(a) -> int:
             from app.factors.build import build, folder
 
             if not any(folder().glob("????-??.parquet")):
-                say("\n首次计算因子，约需 10 分钟，占用约 1.5 GB 硬盘。")
+                say("\n首次计算因子，约需 10 分钟，占用约 2.5 GB 硬盘。")
             say("因子计算完成：" + build(db, say=say))
     return 0 if ready and "失败" not in result.values() else 1
 
