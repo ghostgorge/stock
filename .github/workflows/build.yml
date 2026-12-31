@@ -21,12 +21,9 @@ jobs:
       - run: pip install -e . "pyinstaller==6.*"
       - run: pyinstaller packaging/astock.spec --noconfirm
       - name: 检查运行库是否齐全
-        shell: pwsh
-        run: |
-          $have = (Get-ChildItem dist/AStock -Recurse -File).Name
-          'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'python312.dll', 'mini_racer.dll', 'WebView2Loader.dll' | ForEach-Object {
-            if ($have -notcontains $_) { throw "缺少 $_" } }
-          (Get-ChildItem dist/AStock/licenses -Directory).Name -join ' '
+        run: python packaging/check_dlls.py dist/AStock
+        env:
+          PYTHONUTF8: "1"
       - name: 下载 WebView2 安装器并核对签名
         shell: pwsh
         run: |
