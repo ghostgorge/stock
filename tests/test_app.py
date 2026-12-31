@@ -137,7 +137,8 @@ def test_export_and_backup(client, world):
     get(client, "ledger")
     client.post("/api/watch", json={"code": client.codes[0]})
     with zipfile.ZipFile(client.post("/api/backup").json()["path"]) as z:
-        assert set(z.namelist()) == {"ledger.sqlite", "user.sqlite"}
+        assert {n for n in z.namelist() if not n.startswith("daily/")} == {"ledger.sqlite", "user.sqlite"}
+        assert "daily/concept_member.parquet" in z.namelist()
 
 
 def test_restore_brings_everything_back_and_rejects_bad_files(client):

@@ -1,7 +1,7 @@
 // 连到已经打开的软件窗口逐页点击。用法：node check_ui.js empty|demo|real
 const { chromium } = require("playwright-core");
 const mode = process.argv[2];
-const PAGES = ["今日看板", "选股", "热点概念", "政策与公告", "自选与持仓", "回测", "跟踪账本", "学习中心", "设置"];
+const PAGES = ["今日看板", "选股", "热点概念", "政策与公告", "自选与持仓", "回测", "推演复盘", "跟踪账本", "学习中心", "设置"];
 const fail = (x) => { console.log("失败：" + x); process.exit(1); };
 setTimeout(() => fail("超过 3 分钟"), 180e3);
 

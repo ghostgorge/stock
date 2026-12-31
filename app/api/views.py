@@ -7,7 +7,7 @@ import threading
 import time
 from collections import defaultdict
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -459,12 +459,51 @@ class Views:
         return clean(d | {"state": load_model().status, "sealed": {k: sealed[k] for k in ("period", "conclusion", "total", "verdict", "months")}
                           | {"base": sealed["variants"]["定稿策略"]}})
 
+    def accuracy(self) -> dict:
+        """走势推演和综合得分准不准，来自 docs/走势推演.md 的检验。"""
+        return json.loads((Path(score.__file__).parent / "models" / "forecast_2026.json").read_text(encoding="utf-8"))
+
+    def project(self, code: str, days: int = 250) -> dict:
+        from app import project as pj
+
+        code = code if code in pj.INDEX else normalize(code)
+        if self.stamp() is None:
+            raise RuntimeError("还没有数据，请先点“更新数据”。")
+        names = self.names() | pj.INDEX
+        if code not in names:
+            raise ValueError("没有这只股票")
+        lib = None if code in pj.INDEX else self._memo(("experience",), pj.experience, self.stamp())
+        d = self._memo(("project", code, days), lambda: pj.project(code, days, lib), self.stamp())
+        like = [[x | {"name": names.get(x["code"], x["code"])} for x in v] for v in d["like"]]
+        return clean(d | {"name": names.get(code, code), "like": like})
+
+    def replay(self) -> dict:
+        """模拟账户：2026 年起按规则买卖的每一笔。"""
+        from app.backtest.replay import refresh
+
+        if self.stamp() is None:
+            raise RuntimeError("还没有数据，请先点“更新数据”。")
+        d = self._memo(("replay",), refresh, self.stamp())
+        names = self.names()
+        named = lambda v: [x | {"name": names.get(x["code"], x["code"])} for x in v]  # noqa: E731
+        return clean(d | {"trades": named(d["trades"]), "open": named(d["open"])})
+
+    def trade(self, code: str, buy: date, sell: date) -> dict:
+        """一笔交易前后的 K 线，按最近一天前复权。"""
+        d = load(["open", "high", "low", "close", "hfq", "amount"], buy - timedelta(days=95), sell + timedelta(days=45), codes=[normalize(code)])
+        if d.empty:
+            raise ValueError("没有这段行情")
+        k = (d["hfq"] / d["hfq"].iloc[-1]).to_numpy()
+        return clean({"dates": [f"{x:%Y-%m-%d}" for x in d["date"]], **{c: (d[c].to_numpy(float) * k).round(3) for c in ("open", "high", "low", "close")},
+                      "amount": d["amount"]})
+
     def ledger(self) -> dict:
         from app.tracking.ledger import Ledger
         from app.tracking.review import summary
 
         with Ledger() as b:
             bad, runs = b.verify(), pd.read_sql("SELECT * FROM runs ORDER BY day DESC LIMIT 120", b.con)
+            days, late = b.con.execute("SELECT count(DISTINCT day), count(DISTINCT CASE WHEN note = '补记' THEN day END) FROM runs").fetchone()
             p, res, s = b.picks(), b.results(), summary(b)
         names = self.names() if self.stamp() else {}
         out = []
@@ -472,7 +511,7 @@ class Views:
             y = {int(v.horizon): {"ret": v.ret, "base": v.base, "status": v.status} for v in res[res["pick"] == x.id].itertuples()}
             out.append({"day": x.day, "code": x.code, "name": names.get(x.code, ""), "rank": x.rank, "close": x.close, "version": f"{x.strategy} {x.version}",
                         "bought": json.loads(x.detail).get("建议买入", False), "results": y})
-        return clean({"broken": bad, "runs": rows(runs), "days": len(runs), "picks": out, "total": len(p), "summary": rows(s) if len(s) else []})
+        return clean({"broken": bad, "runs": rows(runs), "days": days, "late": late, "picks": out, "total": len(p), "summary": rows(s) if len(s) else []})
 
     # ---- 导出与备份 ----
     def export(self, kind: str, params: dict | None = None) -> bytes:
@@ -522,63 +561,3 @@ class Views:
                 facts.append(f"[{i}]（{t['theme']}，{x['level']}，{x['time'][:10]}）{x['title']}")
                 links.append({"n": i, "title": x["title"], "url": x["url"]})
         return {"text": ai.write("概括最近两周国内政策的重点方向，按主题分点。", "\n".join(facts)), "links": links}
-
-
-def backup(target: Path | None = None) -> Path:
-    """备份账本、自选、持仓和设置。行情可以重新下载，不备份。密钥在别的电脑上解不开，恢复后要重填。"""
-    import sqlite3
-    import tempfile
-    import zipfile
-
-    folder_ = target or config.data_dir() / "backup"
-    folder_.mkdir(parents=True, exist_ok=True)
-    out = folder_ / f"stock-backup-{config.now():%Y%m%d-%H%M%S-%f}.zip"
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z, tempfile.TemporaryDirectory() as tmp:
-        for name in ("ledger.sqlite", "user.sqlite"):
-            src = config.data_dir() / name
-            if src.exists():
-                a, b = sqlite3.connect(src), sqlite3.connect(Path(tmp) / name)
-                a.backup(b)  # 正在使用时也能得到完整的一份
-                a.close()
-                b.close()
-                z.write(Path(tmp) / name, name)
-    return out
-
-
-def restore(data: bytes) -> Path:
-    """用备份覆盖账本、自选、持仓和设置。先检查备份是否完好，并把现在的内容另存一份，返回它的位置。"""
-    import sqlite3
-    import tempfile
-    import zipfile
-
-    tables = {"user.sqlite": {"settings", "watch", "holdings"}, "ledger.sqlite": {"runs", "picks", "results"}}
-    try:
-        z = zipfile.ZipFile(io.BytesIO(data))
-        found = {i.filename: i for i in z.infolist()}
-    except zipfile.BadZipFile as e:
-        raise ValueError("这不是本软件的备份文件") from e
-    if not found or not found.keys() <= tables.keys():
-        raise ValueError("这不是本软件的备份文件")
-    if sum(i.file_size for i in found.values()) > 1 << 30:
-        raise ValueError("备份文件过大，可能已损坏")
-    with tempfile.TemporaryDirectory() as tmp:
-        for name in found:
-            (Path(tmp) / name).write_bytes(z.read(name))
-            con = sqlite3.connect(Path(tmp) / name)
-            try:
-                ok = con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-                have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            except sqlite3.DatabaseError:
-                ok, have = False, set()
-            finally:
-                con.close()
-            if not ok or not tables[name] <= have:
-                raise ValueError("备份文件已损坏，没有恢复")
-        kept = backup()
-        for name in found:
-            a, b = sqlite3.connect(Path(tmp) / name), sqlite3.connect(config.data_dir() / name)
-            a.backup(b)
-            a.close()
-            b.close()
-    return kept
-

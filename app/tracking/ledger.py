@@ -62,6 +62,11 @@ class Ledger:
                 prev = h
         return True
 
+    def missing(self, days: list[date], strategy: str, version: str) -> list[date]:
+        """第一次记账以后，days 里还没有记过的日子。"""
+        have = {x[0] for x in self.con.execute("SELECT day FROM runs WHERE (strategy, version) = (?, ?)", (strategy, version))}
+        return [d for d in days if have and d.isoformat() > min(have) and d.isoformat() not in have]
+
     def verify(self) -> int | None:
         """返回第一条被改动过的记录编号；None 表示完好。"""
         prev = ""

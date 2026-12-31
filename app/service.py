@@ -4,9 +4,11 @@ from collections.abc import Callable
 from functools import partial
 
 from app import config
+from app.backup import weekly_backup
 from app.data.db import Database
 from app.news.concepts import members
 from app.news.digest import context, hot_concepts, policy_heat
+from app.strategy.gate import market
 from app.strategy.pick import TRACKED, Day, advise, ledger_rows, run_day
 from app.strategy.score import Model, load_model
 from app.tracking.ledger import Ledger
@@ -49,6 +51,20 @@ def record(db: Database, r: Day | None = None, model: Model | None = None) -> tu
         return r, book.record(r.day, model.name, model.version, r.level, r.exposure, len(r.table), ledger_rows(r, model, buy, extra))
 
 
+def catch_up(model: Model | None = None) -> int:
+    """补记没开软件那几天的选股，返回补了几天。规则和权重是固定的，只用到当天收盘为止的数据；
+    但毕竟是事后写入，数据也可能被源站修订过，所以账本里注明“补记”。"""
+    model = model or load_model()
+    days = [x.date() for x in market()["date"].tail(250)]
+    with Ledger() as book:
+        todo = book.missing(days[:-1], model.name, model.version)
+        for d in todo:
+            r = run_day(model, d)
+            buy, _ = advise(r, model, LEDGER_CAPITAL)
+            book.record(d, model.name, model.version, r.level, r.exposure, len(r.table), ledger_rows(r, model, buy), note="补记")
+    return len(todo)
+
+
 def update_all(say: Callable[[str], None], workers: int = 4) -> bool:
     """更新数据 → 体检 → 算因子 → 选股记账 → 回填结果。返回是否全部成功。"""
     from app.data.check import FAIL, local_checks
@@ -78,8 +94,11 @@ def update_all(say: Callable[[str], None], workers: int = 4) -> bool:
         say("\n因子计算完成：" + build(db, say=say))
         r, new = record(db)
         say(f"{r.day} 市场{r.level}，仓位上限 {r.exposure:.0%}。" + ("选股已记入跟踪账本。" if new else "账本里已有这一天。"))
+    if n := catch_up():
+        say(f"有 {n} 个交易日没有打开软件，已按当天的数据补记到账本。")
     with Ledger() as book:
         say(f"跟踪账本回填 {backfill(book, load_model())} 条结果。")
+    weekly_backup(say)
     bad = [Updater.NAMES[k] for k, v in result.items() if v == "失败"]
     say("\n更新完成。" + (f"其中 {'、'.join(bad)} 没有取到，不影响选股，下次更新会补上。" if bad else ""))
     return not bad
