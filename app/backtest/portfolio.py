@@ -25,6 +25,7 @@ class Result:
     invested: pd.Series  # 每日仓位比例
     trades: pd.DataFrame  # code, buy_day, sell_day, days, ret, pnl, reason
     fills: pd.DataFrame  # 每一笔成交：day, code, side, shares, price, fee
+    open: pd.DataFrame  # 最后一天还持有的：code, buy_day, days, shares, price, value, cost
 
     def metrics(self, benchmark: pd.Series | None = None) -> dict:
         return {**curve_metrics(self.equity, benchmark), "invested": float(self.invested.mean()),
@@ -174,4 +175,6 @@ def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal:
     idx = pd.DatetimeIndex(p.days)
     return Result(pd.Series(equity, idx), pd.Series(invested, idx),
                   pd.DataFrame(trades, columns=["code", "buy_day", "sell_day", "days", "ret", "pnl", "reason"]),
-                  pd.DataFrame(fills, columns=["day", "code", "side", "shares", "price", "fee"]))
+                  pd.DataFrame(fills, columns=["day", "code", "side", "shares", "price", "fee"]),
+                  pd.DataFrame([(p.codes[q.i], p.days[q.entry], T - 1 - q.entry, q.shares, q.price, q.shares * q.price, q.cost)
+                                for q in held.values()], columns=["code", "buy_day", "days", "shares", "price", "value", "cost"]))
