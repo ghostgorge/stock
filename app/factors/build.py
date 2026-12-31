@@ -16,6 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 from app import config
+from app.codes import with_market
 from app.data.db import Database
 from app.factors.chips import chips
 from app.factors.fundamental import finance_events, forecast_events
@@ -202,9 +203,10 @@ def prepare_events(db: Database) -> None:
     fin = db.df("""SELECT f.*, b.goodwill, b.short_loan, b.long_loan, b.bond, b.due_1y, b.parent_equity, b.opinion
         FROM finance_pit f LEFT JOIN (SELECT * FROM balance QUALIFY row_number() OVER
           (PARTITION BY code, report_date ORDER BY notice_date DESC) = 1) b USING (code, report_date)""")
-    events = db.df("SELECT code, time::DATE AS date, title FROM risk_events")
+    events = db.df("""SELECT code, time::DATE AS date, title FROM risk_events
+        WHERE code[1] IN ('0', '3', '6') OR code[1:2] = '92'""")  # 其余是 B 股、债券或没有代码
     events["kind"] = [classify(x) for x in events["title"]]
-    events["code"] = [("sh" if c[0] == "6" else "sz" if c[0] in "03" else "bj") + c for c in events["code"]]
+    events["code"] = events["code"].map(with_market)
     for name, d in (("fin_events", finance_events(fin)), ("fcst", forecast_events(db.df("SELECT * FROM forecast"))),
                     ("events", events.dropna(subset=["kind"])[["code", "date", "kind"]])):
         db.con.register("_d", d)

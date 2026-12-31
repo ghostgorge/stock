@@ -264,6 +264,7 @@ def world(tmp_path_factory):
         db.add("risk_events", keep(pd.DataFrame([
             {"id": "1", "code": "600000", "name": "ST浦发", "time": datetime(2016, 5, 3, 18), "title": "收到立案告知书"},
             {"id": "2", "code": "600000", "name": "浦发银行", "time": datetime(2016, 8, 1, 18), "title": "撤销风险警示"},
+            {"id": "3", "code": "", "name": "", "time": datetime(2016, 8, 1, 18), "title": "收到立案告知书"},
         ]), "time"))
         # 解禁日程事先公布，不随截断变化
         db.add("unlock", pd.DataFrame([{"code": CODES[0], "date": date(2017, 3, 10), "ratio": 0.2}]))

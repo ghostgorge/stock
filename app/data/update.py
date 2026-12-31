@@ -580,6 +580,7 @@ class Updater:
         def fetch(k: str):
             r = todo[k]
             lo, hi, found = r.date0.date(), r.date.date(), []
+            before = lo  # 最后一次见到旧状态的日期
             step = timedelta(days=8)  # 变化多半紧跟在上一条公告之后，先看近处，再逐步放大
             while hi - lo > timedelta(days=1):
                 mid = lo + min(step, (hi - lo + timedelta(days=1)) // 2)
@@ -590,12 +591,15 @@ class Updater:
                 if not new:
                     lo = mid  # 这段没有公告
                 elif new[-1]:
-                    hi = n["date"].iloc[max((i for i, x in enumerate(new) if not x), default=-1) + 1]
-                    if not all(new):
+                    old = max((i for i, x in enumerate(new) if not x), default=-1)
+                    hi = n["date"].iloc[old + 1]
+                    if old >= 0:
+                        before = n["date"].iloc[old]
                         break
                 else:
-                    lo = n["date"].iloc[-1]
-            return pd.concat(found).drop_duplicates() if found else None
+                    lo = before = n["date"].iloc[-1]
+            # 缩小后的区间也算查过，下次不再重复
+            return (pd.concat(found).drop_duplicates() if found else None), f"{r.code}|{before:%Y%m%d}|{hi:%Y%m%d}"
 
         t = time.monotonic()
         for i, (k, n) in enumerate(self._map(fetch, list(todo), workers=3), 1):
@@ -605,9 +609,11 @@ class Updater:
             if isinstance(n, Exception):
                 failed += 1
                 continue
+            n, narrowed = n
+            rows = 0 if n is None else len(n)
             with self.db.tx():
                 self.db.add("name_obs", n)
-                self.db.log("st_names", [(k, self.day, "ok", 0 if n is None else len(n), "")])
+                self.db.log("st_names", [(x, self.day, "ok", rows, "") for x in {k, narrowed}])
         if failed:
             raise FetchError(f"{failed}/{len(todo)} 处失败，重新运行会补上")
         n = self.db.one("SELECT count(DISTINCT code) FROM st_period")

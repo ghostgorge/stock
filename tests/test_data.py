@@ -403,8 +403,7 @@ def test_st_history_is_located_from_notice_names(db):
         (date(2015, 4, 30), date(9999, 12, 31))]
     n = len(asked)
     u.run(["st_names"])
-    u.run(["st_names"])
-    assert len(asked) <= n + 4  # 缩小后的区间最多再查一轮，之后不再重复
+    assert len(asked) == n  # 缩小后的区间不再重复查
 
 
 def test_eastmoney_table_maps_columns():
