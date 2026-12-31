@@ -29,6 +29,7 @@ def serve(port: int = 0) -> tuple[uvicorn.Server, str, object]:
     threading.Thread(target=server.run, kwargs={"sockets": [s]}, daemon=True, name="web").start()
     for _ in range(200):
         if server.started:
+            threading.Thread(target=app.state.views.warm, daemon=True, name="warm").start()
             return server, f"http://127.0.0.1:{port}/?t={app.state.token}", app.state.job
         time.sleep(0.05)
     raise RuntimeError("界面服务没有启动成功，请重新打开")

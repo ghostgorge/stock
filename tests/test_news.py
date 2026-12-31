@@ -48,7 +48,8 @@ def test_level():
 
 @pytest.mark.parametrize("title, tone", [
     ("关于控股股东增持公司股份计划的公告", "偏利好"), ("关于收到中国证监会立案告知书的公告", "偏利空"),
-    ("关于召开2026年第一次临时股东会的通知", None)])
+    ("关于召开2026年第一次临时股东会的通知", None), ("股权激励计划部分限制性股票回购注销实施公告", "偏利好"),
+    ("关于持股5%以上股东权益变动触及1%刻度的提示性公告", None)])
 def test_notice_tone(title, tone):
     kind, got = sort_notice(title)
     assert got == tone if tone else got not in ("偏利好", "偏利空")

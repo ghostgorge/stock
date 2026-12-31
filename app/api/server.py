@@ -102,7 +102,7 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
     token = token or secrets.token_urlsafe(24)
     v = views or Views()
     job = Job(v)
-    app.state.token, app.state.job = token, job
+    app.state.token, app.state.job, app.state.views = token, job, v
 
     @app.middleware("http")
     async def guard(request: Request, call_next):

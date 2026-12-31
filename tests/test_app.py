@@ -188,8 +188,9 @@ def test_empty_folder_guides_the_user(tmp_path, monkeypatch):
     monkeypatch.setenv("STOCK_DATA_DIR", str(tmp_path))
     with TestClient(server.create("t"), base_url="http://127.0.0.1", headers={"x-token": "t"}) as c:
         assert c.get("/api/status").json()["empty"] is True
-        r = c.get("/api/pick")
-        assert r.status_code == 409 and "更新" in r.json()["error"]
+        for x in ("today", "pick", "fields", "concepts", "concept?name=a", "policy", "notices", "holdings", "stock/600519", "search?q=a"):
+            r = c.get("/api/" + x)
+            assert r.status_code == 409 and "更新" in r.json()["error"], x
         assert c.get("/api/backtest").json()["curve"] and c.get("/api/ledger").json()["picks"] == []
 
 

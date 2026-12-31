@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # CI 的控制台默认不是 UTF-8
 folder = Path(tempfile.mkdtemp())
 os.environ["STOCK_DATA_DIR"] = str(folder)
 
@@ -62,7 +63,9 @@ if __name__ == "__main__":
     make(folder)
     _, url, _ = serve()
     w = webview.create_window("冒烟测试", url, width=1360, height=880, js_api=Bridge())
-    threading.Timer(240, lambda: (print("超时"), os._exit(2))).start()
+    timer = threading.Timer(240, lambda: (print("超时", problems, flush=True), os._exit(2)))
+    timer.daemon = True
+    timer.start()
     webview.start(walk, w)
     print("\n".join(problems) or "全部页面正常", flush=True)
     sys.stdout.flush()

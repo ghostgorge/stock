@@ -5,6 +5,8 @@ import json
 import math
 import threading
 import time
+from collections import defaultdict
+from contextlib import suppress
 from datetime import date, datetime
 from pathlib import Path
 
@@ -59,12 +61,19 @@ class Views:
     def __init__(self):
         self._cache: dict[tuple, tuple] = {}
         self._lock = threading.Lock()
+        self._busy: defaultdict[tuple, threading.RLock] = defaultdict(threading.RLock)
 
     def clear(self) -> None:
         with self._lock:
             self._cache.clear()
 
     def _memo(self, key: tuple, make, version=None, seconds: float = 1e9):
+        with self._lock:
+            busy = self._busy[key]
+        with busy:  # 几个页面同时要同一份数据时，只算一次
+            return self._load(key, make, version, seconds)
+
+    def _load(self, key: tuple, make, version, seconds: float):
         hit = self._cache.get(key)
         if hit and hit[0] == version and time.monotonic() - hit[1] < seconds:
             return hit[2]
@@ -133,6 +142,12 @@ class Views:
 
     def _name(self, code: str) -> str:
         return self.names().get(code, "")
+
+    def warm(self) -> None:
+        """打开软件时先把看板和热点算好，第一次点开就不用等。"""
+        with suppress(Exception):  # 没有数据或正在更新时，页面自己会说明
+            self.today()
+            self.concepts()
 
     # ---- 状态 ----
     def status(self) -> dict:
@@ -390,6 +405,8 @@ class Views:
 
     # ---- 热点、政策 ----
     def concepts(self) -> dict:
+        self.day()  # 没有数据时给出“请先更新”的提示
+
         def make():
             with self._db() as db:
                 return flows(db)
@@ -418,6 +435,7 @@ class Views:
         return clean({"days": digest.POLICY_DAYS, "themes": heat})
 
     def notices(self, kind: str = "", text: str = "", mine: bool = False, limit: int = 200) -> dict:
+        self.day()
         n = self._notices()
         if n.empty:
             return {"kinds": [], "rows": []}

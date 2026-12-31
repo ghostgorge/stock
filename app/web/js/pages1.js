@@ -13,7 +13,7 @@ export const Today = {
   <load :s="s" v-slot="{ d }">
   <div v-if="d.first" class="card"><h2>第一次使用，按顺序做这三步</h2>
     <div class="steps">
-      <div><h3>1　更新数据</h3><p class="muted">从公开网站下载全市场行情、财务和公告。首次要 1.5–2 小时，需要约 5 GB 硬盘，期间可以关闭，下次接着下载。以后每天几分钟。</p><button class="btn main-btn" :disabled="store.job?.state === '进行中'" @click="$root.update()">{{ store.job?.state === '进行中' ? '正在更新……' : '开始更新' }}</button></div>
+      <div><h3>1　更新数据</h3><p class="muted">从公开网站下载全市场行情、财务和公告。首次要 1.5–2 小时，需要约 6 GB 硬盘，期间可以关闭，下次接着下载。以后每天几分钟。</p><button class="btn main-btn" :disabled="store.job?.state === '进行中'" @click="$root.update()">{{ store.job?.state === '进行中' ? '正在更新……' : '开始更新' }}</button></div>
       <div><h3>2　看选股</h3><p class="muted">更新完成后，“选股”页会列出今天可以买什么、买多少股；市场不好时会告诉你不要买。</p></div>
       <div><h3>3　看个股</h3><p class="muted">点股票名称，看 K 线、筹码、业绩、公告和得分原因。</p></div>
     </div></div>
