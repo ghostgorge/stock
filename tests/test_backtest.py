@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from app.backtest.costs import FREE, Costs
-from app.backtest.outcomes import Rule, outcomes
+from app.backtest.outcomes import Leave, Rule, outcomes
 from app.backtest.panel import Sealed, from_frame, load_panel
 from app.backtest.portfolio import Plan, equal_weight, lot, simulate
 from app.backtest.stats import adjust, cluster_t, evaluate, p_value
@@ -107,6 +107,31 @@ def test_unfinished_trades_are_not_counted():
     p = from_frame(frame(flat(10, 12)))
     o = outcomes(p, Rule(hold=5), FREE)
     assert np.isfinite(o.ret[:6]).all() and np.isnan(o.ret[6:]).all()
+
+
+def test_leave_rules_by_hand():
+    closes = [10, 10, 12, 11.5, 10.7, 9.9, 9.5, 9.4, 9.3, 9.2, 9.1, 9.0]
+    bars = [(c, c, c, c) for c in closes]
+    p = from_frame(frame(bars))
+    held = lambda leave, pct=None: outcomes(p, Rule(hold=9, leave=leave), FREE, pct=pct).held[0, 0]  # noqa: E731
+    assert held(Leave()) == 9
+    assert held(Leave(trail=0.1)) == 4, "第 4 天收盘从 12 元回落 10.8%，次日开盘卖"
+    assert held(Leave(loss=0)) == 5 and held(Leave(days=7, loss=0)) == 7 and held(Leave(loss=0.055)) == 7
+    low = np.full(p.shape, 0.8)
+    assert held(Leave(rank=0.9), low) == 5 and held(Leave(rank=0.7), low) == 9 and held(Leave(rank=0.9)) == 9, "没有排名时不卖"
+
+
+def test_leave_rules_agree_between_engines():
+    p = world(n=6, t=300, seed=4)
+    pct = np.random.default_rng(1).random(p.shape)
+    for leave in (Leave(20, loss=0), Leave(5, rank=0.3), Leave(trail=0.12), Leave(10, loss=0.08, trail=0.2)):
+        r = Rule(hold=30, leave=leave)
+        o = outcomes(p, r, FREE, pct=pct)
+        for i in range(p.shape[1]):
+            score = np.full(p.shape, np.nan)
+            score[50, i] = 1
+            t = simulate(p, score, Plan(cash=1e8, slots=1, rule=r, costs=FREE), pct=pct).trades
+            assert len(t) == 1 and t["days"][0] == o.held[50, i] and t["ret"][0] == pytest.approx(o.ret[50, i], abs=1e-4)
 
 
 def test_exit_signal():

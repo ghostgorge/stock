@@ -6,9 +6,32 @@
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 
 from app.backtest.costs import Costs
 from app.backtest.panel import Panel
+
+
+@dataclass(frozen=True)
+class Leave:
+    """看持有情况决定的卖出条件，收盘后判断、次日开盘卖。几条之间是“或”，None 表示不用。"""
+
+    days: int = 0  # 持有满几个交易日以后，loss 和 rank 才起作用
+    loss: float | None = None  # 收盘亏损超过这么多就卖。0 表示只要亏着就卖
+    rank: float | None = None  # 亏着、且得分分位低于它就卖，比平时更严
+    trail: float | None = None  # 从持有期间最高收盘价回落这么多就卖
+
+    def __call__(self, k, gain, peak, pct):
+        """k：已持有几个交易日（买入当天为 1）；gain、peak：现在和期间最高的收盘涨幅；pct：得分分位，没有排名为 NaN。"""
+        out = np.zeros(np.shape(gain), bool)
+        if k >= self.days:
+            if self.loss is not None:
+                out = out | (gain < -self.loss)
+            if self.rank is not None:
+                out = out | ((gain < 0) & (pct < self.rank))
+        if self.trail is not None:
+            out = out | ((1 + gain) <= (1 + peak) * (1 - self.trail))
+        return out
 
 
 @dataclass(frozen=True)
@@ -18,6 +41,7 @@ class Rule:
     hold: int = 20
     stop: float | None = None
     take: float | None = None
+    leave: Leave | None = None
 
 
 @dataclass
@@ -31,10 +55,10 @@ DEFAULT_COSTS = Costs()
 
 
 def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np.ndarray | None = None,
-             settled: bool = False) -> Outcomes:
+             settled: bool = False, pct: np.ndarray | None = None) -> Outcomes:
     """exit_signal[d, i] 为真表示 d 日收盘后决定卖出，次日开盘执行。
 
-    当天买入的不能当天卖（T+1）。全天封死跌停或停牌卖不出，顺延到能卖的第一个开盘。
+    pct[d, i]：d 日的得分分位，rule.leave 用到。当天买入的不能当天卖（T+1）。全天封死跌停或停牌卖不出，顺延到能卖的第一个开盘。
     settled=False：最后 hold 天买入的一律不计，避免只统计到提前卖出的；回测用。
     settled=True：只要已经卖出就给结果，没卖出的为 NaN；跟踪账本用。
     止损、止盈同一天都碰到时按止损算。开盘就越过止损价的，按开盘价成交。
@@ -52,6 +76,8 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
     days_held = np.zeros(entry.shape, "int16")
     pending = np.zeros(entry.shape, bool)  # 已决定卖出，等能成交
     buy = 1 + costs.slippage
+    if rule.leave:
+        close, peak = _filled(p.close), np.full(entry.shape, -np.inf)
     for k in range(1, rule.hold + 1):
         rows = min(last_entry, T - k)
         if rows <= 0 or not alive.any():
@@ -63,6 +89,11 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
             pend |= a
         if exit_signal is not None:
             pend |= a & exit_signal[k - 1: k - 1 + rows]
+        if rule.leave:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                gain = close[k - 1: k - 1 + rows] / (e * buy) - 1
+                peak[:rows] = np.fmax(peak[:rows], gain)
+                pend |= a & rule.leave(k, gain, peak[:rows], np.nan if pct is None else pct[k - 1: k - 1 + rows])
         out = a & pend & sell
         px = np.where(out, o, np.nan)
         rest = a & ~pend
@@ -106,6 +137,11 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
     ret[: last_entry - 1] = r[1:]
     held[: last_entry - 1] = days_held[1:]
     return Outcomes(ret, held, rule)
+
+
+def _filled(close: np.ndarray) -> np.ndarray:
+    """停牌期间沿用停牌前的收盘价。"""
+    return pd.DataFrame(close).ffill().to_numpy()
 
 
 def _next_sell(can_sell: np.ndarray) -> np.ndarray:

@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from app.backtest.factor_test import FACTORS
+from app.backtest.outcomes import Leave
 
 DIMENSIONS = {
     "技术": ("ret5 ret20 ret60 ret120 mom250_20 ind_ret20 ind_ret60 bias20 bias60 bias250 ma_align slope20 slope60 macd_hist "
@@ -69,6 +70,7 @@ class Model:
     hold: int = 60  # 最多持有几个交易日
     exit_pct: float = 0.7  # 得分低于这个分位就卖（0.7 = 跌出前 30%）
     stop: float | None = None  # 价格止损幅度。检验中止损降低收益且不减少回撤，默认不用
+    leave: Leave | None = None  # 看持有情况决定的卖出条件
     slots: int = 8  # 满仓时持有几只
     per_industry: int = 2  # 同一行业最多几只
     shortlist: int = 30  # 每天只考虑得分最高的几只
@@ -81,7 +83,8 @@ class Model:
 
 
 def load_model(name: str = "swing") -> Model:
-    return Model(**json.loads((Path(__file__).parent / "models" / f"{name}.json").read_text(encoding="utf-8")))
+    d = json.loads((Path(__file__).parent / "models" / f"{name}.json").read_text(encoding="utf-8"))
+    return Model(**d | {"leave": Leave(**d["leave"]) if d.get("leave") else None})
 
 
 def score_day(d: pd.DataFrame, weights: dict[str, float]) -> pd.DataFrame:

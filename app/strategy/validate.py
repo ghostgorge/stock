@@ -62,11 +62,14 @@ def exits(d: Data, m: Model) -> np.ndarray:
     return (d.pct < m.exit_pct) | d.veto
 
 
+def rule(m: Model) -> Rule:
+    return Rule(m.hold, m.stop, leave=m.leave)
+
+
 def signals(d: Data, m: Model, costs: Costs | None = None, picks: int = PICKS) -> dict:
     """逐笔评价。随机对照为同一天买入、持有同样天数的全部可选股票。"""
     costs = costs or Costs()
-    rule = Rule(m.hold, m.stop)
-    o = outcomes(d.p, rule, costs, exits(d, m))
+    o = outcomes(d.p, rule(m), costs, exits(d, m), pct=d.pct)
     ok = top(d.score, picks) & np.isfinite(o.ret)
     row, col = np.nonzero(ok)
     r, held = o.ret[row, col].astype(float), o.held[row, col]
@@ -98,13 +101,13 @@ def portfolio(d: Data, m: Model, costs: Costs | None = None, cash: float = 100_0
               gated: bool = True) -> tuple[dict, list[Result]]:
     """组合回测。第一遍照单全买，其余各遍随机漏掉一部分候选股；指标取平均，并给出范围。"""
     score = np.where(top(d.score, m.shortlist), d.score, np.nan)
-    plan = Plan(cash, m.slots, Rule(m.hold, m.stop), costs or Costs(), m.per_industry)
+    plan = Plan(cash, m.slots, rule(m), costs or Costs(), m.per_industry)
     leave, runs = exits(d, m), []
     for k in range(repeats):
         s = score.copy()
         if k:
             s[np.random.default_rng(k).random(s.shape) < MISSED] = np.nan
-        runs.append(simulate(d.p, s, plan, leave, d.exposure if gated else None, d.groups))
+        runs.append(simulate(d.p, s, plan, leave, d.exposure if gated else None, d.groups, d.pct))
     x = pd.DataFrame([r.metrics(d.hs300) for r in runs])
     x = x.rename(columns={"win": "trade_win"})
     out = {k: float(x[k].mean()) for k in ("annual", "max_drawdown", "volatility", "sharpe", "trade_win", "invested", "trades",
