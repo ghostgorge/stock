@@ -43,6 +43,18 @@ setTimeout(() => fail("超过 3 分钟"), 180e3);
     await p.click(".scroll table .stock");
     await p.waitForFunction(() => document.querySelectorAll(".scroll canvas").length >= 3);
     console.log("个股诊断", await p.innerText(".scroll h1"));
+    if (mode === "demo") {  // 记一笔早就到期的持仓，之后由命令行检查有没有弹出通知
+      await p.click('nav.side button:text-is("自选与持仓")');
+      await p.click('text=记一笔持仓');
+      const f = p.locator("form.form").first();
+      await f.locator('input[type="text"]').first().fill("600003");
+      await f.locator('input[type="number"]').nth(0).fill("1000");
+      await f.locator('input[type="number"]').nth(1).fill("10");
+      await f.locator('input[type="date"]').fill("2020-01-02");
+      await f.locator("button.main-btn").click();
+      await p.waitForSelector(".tag.bad:text-is('卖出')");
+      console.log("持仓", (await p.innerText(".scroll table tbody tr")).replace(/\s+/g, " "));
+    }
   }
   if (bad.length) fail(bad.join("；"));
   console.log(mode, "窗口检查通过");

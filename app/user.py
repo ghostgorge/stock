@@ -13,8 +13,11 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS watch(code TEXT PRIMARY KEY, added TEXT, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS holdings(id INTEGER PRIMARY KEY, code TEXT, shares INTEGER, cost REAL, day TEXT, note TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS alerts(holding INTEGER, kind TEXT, day TEXT, text TEXT, told TEXT DEFAULT '', muted INTEGER DEFAULT 0, PRIMARY KEY(holding, kind));
+CREATE TABLE IF NOT EXISTS notes(key TEXT PRIMARY KEY, value TEXT);
 """
-DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto", "agreed": ""}
+KINDS = ("否决", "到期", "得分")  # 同一只触发多条卖出规则时，先说哪条
+DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto", "agreed": "", "notify": True}
 SECRET = "ai_key"
 
 
@@ -69,6 +72,9 @@ class User:
     def save_holding(self, code: str, shares: int, cost: float, day: str, note: str = "", key: int | None = None) -> None:
         with self.con:
             if key:
+                old = self.con.execute("SELECT code, day FROM holdings WHERE id = ?", [key]).fetchone()
+                if old and tuple(old) != (code, day):  # 换了股票或买入日，之前的提醒就不算数了
+                    self.con.execute("DELETE FROM alerts WHERE holding = ?", [key])
                 self.con.execute("UPDATE holdings SET code = ?, shares = ?, cost = ?, day = ?, note = ? WHERE id = ?",
                                  [code, shares, cost, day, note, key])
             else:
@@ -77,6 +83,46 @@ class User:
     def drop_holding(self, key: int) -> None:
         with self.con:
             self.con.execute("DELETE FROM holdings WHERE id = ?", [key])
+            self.con.execute("DELETE FROM alerts WHERE holding = ?", [key])  # 编号会重复使用，不删会算到下一只头上
+
+    # ---- 卖出提醒 ----
+    def note(self, key: str) -> str:
+        r = self.con.execute("SELECT value FROM notes WHERE key = ?", [key]).fetchone()
+        return r[0] if r else ""
+
+    def set_note(self, key: str, value: str) -> None:
+        with self.con:
+            self.con.execute("INSERT OR REPLACE INTO notes VALUES (?, ?)", [key, value])
+
+    def add_alerts(self, found: list[tuple[int, str, str, str]]) -> None:
+        """（持仓编号, 规则, 触发日, 原因）。同一条规则只记第一次触发。"""
+        with self.con:
+            self.con.executemany("INSERT OR IGNORE INTO alerts(holding, kind, day, text) SELECT ?, ?, ?, ? WHERE EXISTS "
+                                 "(SELECT 1 FROM holdings WHERE id = ?)", [(*x, x[0]) for x in found])
+
+    def alerts(self) -> dict[int, list[dict]]:
+        """每笔持仓触发过的规则，重要的在前。"""
+        out: dict[int, list[dict]] = {}
+        for r in sorted(self.con.execute("SELECT * FROM alerts"), key=lambda r: KINDS.index(r["kind"])):
+            out.setdefault(r["holding"], []).append(dict(r))
+        return out
+
+    def due(self, day: str) -> list[dict]:
+        """day 这天还没提醒过的，每笔持仓一条。"""
+        a, out = self.alerts(), []
+        for h in self.holdings():
+            live = [x for x in a.get(h["id"], []) if not x["muted"]]
+            if any(x["told"] < day for x in live):
+                out.append({**live[0], "code": h["code"]})
+        return out
+
+    def told(self, holdings: list[int], day: str) -> None:
+        with self.con:
+            self.con.executemany("UPDATE alerts SET told = ? WHERE holding = ?", [(day, h) for h in holdings])
+
+    def mute(self, holding: int, on: bool) -> None:
+        with self.con:
+            self.con.execute("UPDATE alerts SET muted = ? WHERE holding = ?", [int(on), holding])
 
 
 def _dpapi(data: bytes, protect: bool) -> bytes:

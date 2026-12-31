@@ -22,6 +22,13 @@ function Look {  # 失败时留下现场：日志、进程、截图
   [Drawing.Graphics]::FromImage($b).CopyFromScreen($r.Location, [Drawing.Point]::Empty, $r.Size)
   $b.Save("$PWD\screen.png")
 }
+function Toasts {  # 通知中心里本软件的通知。系统接口只有旧版 PowerShell 能直接调用
+  powershell -NoProfile -Command {
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('GhostGorge.AStock') | ForEach-Object { $_.Content.InnerText }
+  } | Out-String
+}
 function Click($Mode) {  # 打开真正的软件窗口，用调试端口从外面点
   $env:STOCK_DEBUG_PORT = '9333'
   $p = Start-Process "$app\AStock.exe" -PassThru
@@ -65,6 +72,17 @@ if ($Full) {
   Click empty   # 新用户第一次打开
   $env:STOCK_DATA_DIR = $Demo
   Click demo
+  & $cli alert | Out-Host   # 刚才在界面里记了一笔到期的持仓，应当弹出通知
+  $seen = Toasts
+  "通知中心：$seen"
+  if ($seen -notmatch '1 只持仓触发卖出规则' -or $seen -notmatch '测试03') { Look; throw '没有弹出卖出通知' }
+  Start-Process 'astock:'   # 点通知等于打开这个链接
+  for ($i = 0; -not ($w = Get-Process AStock -ErrorAction SilentlyContinue | Where-Object MainWindowTitle) -and $i -lt 60; $i++) { Start-Sleep 1 }
+  if (-not $w) { Look; throw '点通知打不开软件' }
+  Start-Sleep 3
+  $w.CloseMainWindow() | Out-Null
+  if (-not $w.WaitForExit(20000)) { $w.Kill(); throw '窗口关不掉' }
+  '点通知能打开软件'
   Remove-Item env:STOCK_DATA_DIR
 }
 
@@ -79,5 +97,6 @@ for ($i = 0; (Test-Path "$app\AStock.exe") -and $i -lt 30; $i++) { Start-Sleep 1
 if (Test-Path "$app\AStock.exe") { throw '卸载后程序还在' }
 $links | ForEach-Object { if (Test-Path $_) { throw "卸载后快捷方式还在 $_" } }
 if (Get-ScheduledTask -TaskName StockDailyUpdate -ErrorAction SilentlyContinue) { throw '卸载后计划任务还在' }
+foreach ($k in 'AppUserModelId\GhostGorge.AStock', 'astock') { if (Test-Path "HKCU:\Software\Classes\$k") { throw "卸载后注册表还在 $k" } }
 if (-not (Test-Path "$env:LOCALAPPDATA\stock-data\user.sqlite")) { throw '静默卸载不应删除使用者的数据' }
 '安装、使用、升级、卸载全部通过'

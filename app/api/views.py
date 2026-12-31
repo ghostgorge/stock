@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from app import DISCLAIMER, __version__, config
+from app import DISCLAIMER, __version__, alerts, config
 from app.codes import normalize
 from app.data.db import Database
 from app.factors.build import folder, load
@@ -24,7 +24,17 @@ from app.news import digest
 from app.news.concepts import flows, members
 from app.risk.sizing import size
 from app.strategy import score
-from app.strategy.pick import LIMITS, Day, advise, check_holding, dimensions, explain, highlights, run_day
+from app.strategy.pick import (
+    LIMITS,
+    Day,
+    advise,
+    check_holding,
+    dimensions,
+    explain,
+    highlights,
+    judge,
+    run_day,
+)
 from app.strategy.score import load_model
 from app.user import User
 
@@ -190,7 +200,7 @@ class Views:
         hot = self.hot()
         return clean({
             "day": r.day, "gate": self.gate(), "buy": len(p["buy"]), "watch": len(p["watch"]), "top": (p["buy"] or p["watch"])[:5],
-            "sell": [h for h in p["holdings"] if h["action"] == "卖出"],
+            "sell": [h for h in p["holdings"] if h["action"] == "卖出" and not h["muted"]],
             "market": {k: x[k] for k in ("up_ratio", "median_pct", "limit_up", "limit_down", "above_ma20", "amount", "amount_ratio", "max_streak")},
             "concepts": rows(hot.head(8).drop(columns=["leaders"])) if len(hot) else [], "themes": [{**t, "items": t["items"][:1]} for t in self.heat()[:6]],
             "notices": rows(own.drop(columns=["day"])) if len(own) else [], "strategy": f"{model.name} {model.version}", "state": model.status})
@@ -232,21 +242,32 @@ class Views:
     def _holdings(self, held: list[dict], r: Day, model) -> list[dict]:
         if not held:
             return []
-        days = self._market()["date"]
+        days = [x.date() for x in self._market()["date"]]
+        with User() as u:
+            past = u.alerts()
         out = []
         for h in held:
-            text = check_holding(r, model, h["code"])
             price = float(r.facts.loc[h["code"], "close"]) if h["code"] in r.facts.index else None
-            age = int((days >= pd.Timestamp(h["day"])).sum())
-            if age >= model.hold:
-                text = f"卖出：已持有 {age} 个交易日，达到上限 {model.hold} 日"
-            elif age >= model.hold - SOON and not text.startswith("卖出"):
+            age = alerts.age(days, h["day"], r.day)
+            kind, text = judge(r, model, h["code"], age)
+            old = past.get(h["id"], [])
+            muted = {x["kind"] for x in old if x["muted"]}
+            live = [x for x in old if not x["muted"]]
+            if not kind and live:  # 触发后没卖，得分又回升的，仍按规则卖
+                kind, text = live[0]["kind"], f"{live[0]['day'][5:]} 收盘时已触发（{live[0]['text']}），还没卖"
+            elif not kind and age >= model.hold - SOON:
                 text += f"；再过 {model.hold - age} 个交易日到期"
             why = r.excluded.get(h["code"], "")
-            out.append({**h, "name": self._name(h["code"]), "price": price, "age": age, "action": "卖出" if text.startswith("卖出") else "持有",
+            out.append({**h, "name": self._name(h["code"]), "price": price, "age": age, "action": "卖出" if kind else "持有", "muted": kind in muted and not live,
                         "advice": text, "danger": why in VETO, "value": price * h["shares"] if price else None,
                         "profit": (price - h["cost"]) * h["shares"] if price else None, "gain": price / h["cost"] - 1 if price and h["cost"] else None})
         return out
+
+    @staticmethod
+    def mute(key: int, on: bool) -> None:
+        alerts.scan()  # 刚记的持仓可能还没检查过
+        with User() as u:
+            u.mute(key, on)
 
     def holdings(self) -> dict:
         r, model = self.day(), load_model()

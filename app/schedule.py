@@ -1,10 +1,10 @@
 """每天自动更新（Windows 计划任务）。"""
 
-import subprocess
 import sys
 from pathlib import Path
 
 from app import FROZEN
+from app.windows import powershell
 
 TASK = "StockDailyUpdate"
 AT = "21:15"  # 21 点以后，新闻联播文字稿和晚间公告已发布
@@ -39,14 +39,7 @@ def script(action: str, time: str, program: Path, args: str, root: Path) -> str:
 
 
 def _run(action: str, time: str = AT) -> str:
-    if sys.platform != "win32":
-        raise RuntimeError("自动更新只支持 Windows")
-    p = subprocess.run(["powershell", "-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; " + script(
-        action, time, *command())], capture_output=True, text=True, encoding="utf-8",
-        errors="replace", timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if p.returncode:
-        raise RuntimeError(p.stderr.strip()[:300] or "设置失败")
-    return p.stdout.strip()
+    return powershell(script(action, time, *command()))
 
 
 def install(time: str = AT) -> str:

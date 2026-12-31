@@ -28,6 +28,9 @@ jobs:
           python -m app schedule install
           python -m app schedule status
           python -m app schedule remove
+      - name: Windows 桌面通知
+        if: runner.os == 'Windows'
+        run: python -m app alert --test
       - name: 双击安装脚本
         if: runner.os == 'Windows'
         shell: cmd
