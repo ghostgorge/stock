@@ -35,7 +35,7 @@ with Database(read_only=True) as db:
         if days == 20:
             print("  逐年胜率", run("""SELECT year(day), round(avg((r > 0)::INT) * 100, 1) FROM r
                 GROUP BY 1 ORDER BY 1""").fetchall())
-    run("CREATE TEMP TABLE s AS SELECT *, row_number() OVER () AS id FROM e USING SAMPLE 60000 ROWS (reservoir, 42)")
+    run("CREATE TEMP TABLE s AS SELECT *, row_number() OVER () AS id FROM e WHERE i % 13 = 0")  # 固定抽样，结果可复现
     for win, loss in ((0.03, 0.20), (0.05, 0.15), (0.15, 0.05)):
         out = run(f"""WITH p AS (SELECT s.id, x.i AS j, x.o / s.px - 1 AS o, x.h / s.px - 1 AS h, x.l / s.px - 1 AS l,
               x.c / s.px - 1 AS c, x.i = least(s.i + 60, s.n) AS final
