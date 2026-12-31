@@ -58,7 +58,7 @@
 | `status` / `check` | 本地有哪些数据 / 数据体检并与其他网站核对 |
 | `study` / `validate` | 重新检验因子 / 策略，约 10 分钟，需要约 8 GB 内存 |
 | `schedule install` | 设置每天 21:15 自动更新，`schedule remove` 取消 |
-| `alert` | 检查持仓并弹出卖出提醒，每次更新后会自动运行；`--test` 发一条测试通知 |
+| `alert` | 检查持仓并提醒该卖的（桌面通知，可选手机推送），每次更新后会自动运行；`--test` 发一条测试通知 |
 
 界面使用 [Vue](https://github.com/vuejs/core)（MIT）和 [Apache ECharts](https://github.com/apache/echarts)（Apache-2.0），许可证在 `app/web/vendor`。
 

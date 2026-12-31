@@ -16,7 +16,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import DISCLAIMER, config
+from app import DISCLAIMER, config, push
+from app.alerts import TEST
 from app.api.views import Views
 from app.backup import backup, restore
 from app.codes import normalize
@@ -103,6 +104,7 @@ class Settings(BaseModel):
     theme: str | None = Field(None, pattern="^(auto|light|dark)$")
     agreed: str | None = Field(None, max_length=20)
     notify: bool | None = None
+    push_url: str | None = Field(None, max_length=400)
 
 
 class Location(BaseModel):
@@ -241,7 +243,12 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
 
     @app.post("/api/alert/test")
     def test_alert():
-        toast("持仓卖出提醒", ["这是一条测试通知。以后有持仓触发卖出规则时，会这样提醒你。"])
+        toast(*TEST)
+        return {"ok": True}
+
+    @app.post("/api/push/test")
+    def test_push():
+        push.send(*TEST)
         return {"ok": True}
 
     @app.get("/api/settings")
@@ -270,7 +277,11 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
     @app.post("/api/settings")
     def save_settings(s: Settings):
         with User() as u:
-            u.save(s.model_dump(exclude_unset=True, exclude_none=True))
+            x = s.model_dump(exclude_unset=True, exclude_none=True)
+            if "push_url" in x:
+                x["push_url"] = x["push_url"].strip()
+                x["push"] = push.kind(x["push_url"]) if x["push_url"] else ""
+            u.save(x)
         return {"ok": True}
 
     @app.post("/api/schedule/{on}")
