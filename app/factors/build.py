@@ -9,6 +9,7 @@ import shutil
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Executor, Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from datetime import date
 from multiprocessing import get_context
 from pathlib import Path
@@ -241,7 +242,11 @@ def build(db: Database, start: date | None = None, end: date | None = None, work
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        price_factors(db, start, end, tmp, workers, say)
+        try:
+            price_factors(db, start, end, tmp, workers, say)
+        except BrokenProcessPool as e:
+            raise RuntimeError("计算进程意外退出，多半是内存不足。请关闭其他程序，"
+                               "再运行 python -m app factors --workers 1") from e
         prepare_events(db)
         src = f"'{(tmp / '*.parquet').as_posix()}'"
         cols = [r[0] for r in db.con.execute(f"DESCRIBE SELECT * FROM read_parquet({src})").fetchall()]
