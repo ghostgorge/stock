@@ -76,13 +76,16 @@ class _Position:
     price: float  # 最近收盘价（真实价格）
     pending: str = ""
     group: int = -1
+    gain: float = -np.inf  # 最近收盘的涨幅（后复权）和持有期间的最高值
+    peak: float = -np.inf
 
 
 def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal: np.ndarray | None = None,
-             exposure: np.ndarray | None = None, groups: np.ndarray | None = None) -> Result:
+             exposure: np.ndarray | None = None, groups: np.ndarray | None = None, pct: np.ndarray | None = None) -> Result:
     """score[d, i]：d 日收盘后的得分，NaN 表示不选；空出的仓位在次日开盘按得分从高到低买入。
 
     exposure[d]：d 日收盘后决定的总仓位上限（0–1），只限制新开仓。
+    pct[d, i]：d 日的得分分位，rule.leave 用到。
     groups[d, i]：行业编号，配合 plan.per_group 限制行业集中度。
     除权按“红利再投入”处理：持股数随复权因子增加，不扣红利税。
     卖出先于买入，开盘卖出的钱当天可以再买；盘中止损的钱次日才用。
@@ -118,6 +121,8 @@ def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal:
                 q.pending = "到期"
             if not q.pending and exit_signal is not None and k and exit_signal[d - 1, q.i]:
                 q.pending = "信号"
+            if not q.pending and rule.leave and k and rule.leave(k, q.gain, q.peak, np.nan if pct is None else pct[d - 1, q.i]):
+                q.pending = "持有规则"
             if q.pending and p.can_sell[d, q.i]:
                 sell(q, d, p.open[d, q.i] / q.hfq, q.pending)
             elif p.delisted[q.i] and d > last_seen[q.i]:
@@ -169,6 +174,8 @@ def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal:
         for q in held.values():
             if np.isfinite(p.close[d, q.i]):
                 q.price = float(p.close[d, q.i]) / q.hfq
+                q.gain = float(p.close[d, q.i]) / q.level - 1
+                q.peak = max(q.peak, q.gain)
             value += q.shares * q.price
         equity[d] = cash + value
         invested[d] = value / equity[d] if equity[d] > 0 else 0
