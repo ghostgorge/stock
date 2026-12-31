@@ -247,6 +247,19 @@ def schedule(a) -> int:
         return 1
 
 
+def alert(a) -> int:
+    """检查持仓，触发卖出规则的弹桌面通知。"""
+    from app.alerts import remind
+    from app.windows import toast
+
+    if a.test:
+        toast("持仓卖出提醒", ["这是一条测试通知。"])
+        print("已发送测试通知")
+        return 0
+    remind()
+    return 0
+
+
 def _date(text: str):
     from datetime import date
 
@@ -309,6 +322,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("action", choices=["install", "remove", "status"])
     s.add_argument("--time", default="21:15", help="建议 21 点以后，此时新闻联播文字稿和晚间公告已发布")
     s.set_defaults(fn=schedule)
+    s = sub.add_parser("alert", help="检查持仓并弹出卖出提醒（每次更新后会自动检查）")
+    s.add_argument("--test", action="store_true", help="只发一条测试通知")
+    s.set_defaults(fn=alert)
     a = p.parse_args(argv)
     try:
         return a.fn(a)

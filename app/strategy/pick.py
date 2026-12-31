@@ -99,19 +99,32 @@ def advise(r: Day, model: Model, capital: float, holding: tuple[str, ...] = ()) 
     return buy, watch
 
 
-def check_holding(r: Day, model: Model, code: str) -> str:
-    """已持有的股票该不该卖。"""
-    if code not in r.facts.index:
-        return "今天没有行情（停牌或代码有误），继续持有并留意公告"
+def judge(r: Day, model: Model, code: str, age: int | None = None) -> tuple[str, str]:
+    """已持有的股票触发了哪条卖出规则、原因是什么；没有触发时第一项为空。与回测的卖出条件一致。
+
+    age：到当天收盘已持有几个交易日，买入当天算 1；0 表示买入后还没有收盘数据；None 表示不知道。
+    """
     why = r.excluded.get(code, "")
     if why in VETO:
-        return f"卖出：{why}"
+        return "否决", why
+    if age is not None and age >= model.hold:
+        return "到期", f"已持有 {age} 个交易日，达到上限 {model.hold} 日"
+    if code not in r.facts.index:
+        return "", "今天没有行情（停牌或代码有误），继续持有并留意公告"
+    if age == 0:
+        return "", "继续持有：买入后还没有新的收盘数据"
     if why:
-        return f"继续持有：今天不参与排名（{why}）"
+        return "", f"继续持有：今天不参与排名（{why}）"
     p = r.table.loc[code, "pct"]
     if p < model.exit_pct:
-        return f"卖出：得分只超过 {p:.0%} 的股票，低于 {model.exit_pct:.0%}"
-    return f"继续持有：得分超过 {p:.0%} 的股票；买入满 {model.hold} 个交易日时卖出"
+        return "得分", f"得分只超过 {p:.0%} 的股票，低于 {model.exit_pct:.0%}"
+    return "", f"继续持有：得分超过 {p:.0%} 的股票；买入满 {model.hold} 个交易日时卖出"
+
+
+def check_holding(r: Day, model: Model, code: str) -> str:
+    """已持有的股票该不该卖。"""
+    kind, text = judge(r, model, code)
+    return f"卖出：{text}" if kind else text
 
 
 def ledger_rows(r: Day, model: Model, buy: list[Advice], extra: dict[str, dict] | None = None) -> list[dict]:

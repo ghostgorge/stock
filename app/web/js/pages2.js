@@ -67,16 +67,22 @@ export const Mine = {
     const drop = (x) => attempt(async () => { await api("holding/" + x.id, undefined, "DELETE"); sure.value = null; s.reload(); });
     const add = () => attempt(async () => { await api("watch", { code: w.value }); w.value = ""; s.reload(); });
     const cancel = () => { Object.assign(f, blank()); open.value = false; };
-    return { s, f, open, save, edit, drop, add, w, sure, cancel, today, go, ...fmt };
+    const mute = (x) => attempt(async () => { await api(`holding/${x.id}/mute/${!x.muted}`, {}); toast(x.muted ? "已恢复提醒" : "这条规则不再提醒；触发别的规则时仍会提醒"); s.reload(); });
+    const quiet = Vue.computed(() => {
+      const x = store.settings;
+      return !x?.auto?.supported ? "" : !x.auto.on ? "没有开启每天自动更新，只有点“更新数据”时才会检查和提醒。" : !x.notify ? "桌面通知已关闭，只在这里显示。" : "";
+    });
+    return { s, f, open, save, edit, drop, add, w, sure, cancel, today, go, mute, quiet, ...fmt };
   },
   template: `<div class="page"><div class="head"><h1>自选与持仓</h1><span class="muted small">只保存在这台电脑上，不会发送出去</span><span class="gap"></span><button class="btn main-btn" @click="open = !open">＋ 记一笔持仓</button></div>
   <div class="card" v-if="open"><h2>{{ f.id ? '修改持仓' : '记一笔持仓' }}</h2><form class="form" style="margin-top:8px" @submit.prevent="save"><label>股票代码<input type="text" v-model="f.code" placeholder="600519" style="width:120px"></label><label>股数<input type="number" min="1" v-model.number="f.shares" style="width:110px"></label><label>成本价（元）<input type="number" min="0.001" step="any" v-model.number="f.cost" style="width:110px"></label><label>买入日期<input type="date" v-model="f.day" :max="today"></label><label>备注<input type="text" v-model="f.note" maxlength="200"></label><button class="btn main-btn">保存</button><button type="button" class="btn" @click="cancel">取消</button></form></div>
   <load :s="s" v-slot="{ d }">
+    <div class="note" v-if="quiet && d.holdings.length">{{ quiet }} <button class="btn sm" @click="go('settings')">去设置</button></div>
     <div class="card"><div class="head"><h2>持仓</h2><template v-if="d.holdings.length"><span class="muted small">市值 {{ num(d.value, 0) }} 元，占设定资金 {{ pct(d.value / d.capital, 0) }}（今天上限 {{ pct(d.exposure, 0) }}）</span><span class="num" :class="tone(d.profit)">盈亏 {{ d.profit > 0 ? '+' : '' }}{{ num(d.profit, 0) }} 元</span></template></div>
       <div class="table-wrap" v-if="d.holdings.length"><table><thead><tr><th>股票</th><th class="r">股数</th><th class="r">成本</th><th class="r">现价</th><th class="r">盈亏</th><th class="r">持有</th><th>建议</th><th>近期公告</th><th></th></tr></thead><tbody>
-      <tr v-for="x in d.holdings" :key="x.id"><td><stock :code="x.code" :name="x.name"/></td><td class="r">{{ num(x.shares, 0) }}</td><td class="r">{{ num(x.cost) }}</td><td class="r">{{ num(x.price) }}</td><td class="r" :class="tone(x.profit)">{{ x.profit === null ? '—' : num(x.profit, 0) + ' 元' }}<br><span class="small">{{ chg(x.gain) }}</span></td><td class="r">{{ x.age }} 日</td><td class="wrap"><span class="tag" :class="x.action === '卖出' ? 'bad' : 'good'">{{ x.action }}</span> {{ x.advice.replace(/^(卖出|继续持有)：/, '') }}<br v-if="x.note"><span class="muted small">{{ x.note }}</span></td><td class="wrap small"><div v-for="n in x.notices" :key="n.url"><tone :t="n.tone"/> <a-link :url="n.url">{{ n.title }}</a-link></div><span class="muted" v-if="!x.notices.length">—</span></td>
+      <tr v-for="x in d.holdings" :key="x.id"><td><stock :code="x.code" :name="x.name"/></td><td class="r">{{ num(x.shares, 0) }}</td><td class="r">{{ num(x.cost) }}</td><td class="r">{{ num(x.price) }}</td><td class="r" :class="tone(x.profit)">{{ x.profit === null ? '—' : num(x.profit, 0) + ' 元' }}<br><span class="small">{{ chg(x.gain) }}</span></td><td class="r">{{ x.age }} 日</td><td class="wrap"><span class="tag" :class="x.action === '卖出' ? 'bad' : 'good'">{{ x.action }}</span> {{ x.advice.replace(/^继续持有：/, '') }}<template v-if="x.action === '卖出'"> <span class="muted small" v-if="x.muted">（已关闭提醒）</span><button class="btn link" @click="mute(x)">{{ x.muted ? '恢复提醒' : '不再提醒' }}</button></template><br v-if="x.note"><span class="muted small">{{ x.note }}</span></td><td class="wrap small"><div v-for="n in x.notices" :key="n.url"><tone :t="n.tone"/> <a-link :url="n.url">{{ n.title }}</a-link></div><span class="muted" v-if="!x.notices.length">—</span></td>
         <td><button class="btn link" @click="edit(x)">改</button><button class="btn link" v-if="sure !== x.id" @click="sure = x.id">删</button><button class="btn sm" v-else style="color:var(--bad)" @click="drop(x)">确认删除</button></td></tr></tbody></table></div>
-      <p class="empty" v-else>还没有记录。买入后点“记一笔持仓”，每天会告诉你继续持有还是卖出。</p></div>
+      <p class="empty" v-else>还没有记录。买入后点“记一笔持仓”，每次更新后会检查该不该卖，该卖时弹出桌面通知。</p></div>
     <div class="card"><div class="head"><h2>自选</h2><span class="gap"></span><form class="form" @submit.prevent="add"><input type="text" v-model="w" placeholder="股票代码" aria-label="股票代码" style="width:130px"><button class="btn sm">添加</button></form></div>
       <div class="table-wrap" v-if="d.watch.length"><table><thead><tr><th>股票</th><th class="r">现价</th><th class="r">今日</th><th class="r">综合得分超过</th><th>近期公告</th><th></th></tr></thead><tbody>
       <tr v-for="x in d.watch" :key="x.code"><td><stock :code="x.code" :name="x.name"/></td><td class="r">{{ num(x.price) }}</td><td class="r" :class="tone(x.pct)">{{ chg(x.pct) }}</td><td class="r">{{ x.top === null ? (x.why || '不参与') : pct(x.top, 0) }}</td><td class="wrap small"><div v-for="n in x.notices" :key="n.url"><tone :t="n.tone"/> <a-link :url="n.url">{{ n.title }}</a-link></div><span class="muted" v-if="!x.notices.length">—</span></td><td><star :code="x.code" :on="true" @change="s.reload"/></td></tr></tbody></table></div>
@@ -156,10 +162,11 @@ export const Settings = {
     const s = useLoad(async () => { const d = await api("settings"); store.settings = d; return d; });
     const f = Vue.reactive({ capital: 100000, ai_url: "", ai_model: "", ai_key: "" });
     const busy = Vue.ref(false);
-    Vue.watch(() => s.data, (d) => d && Object.assign(f, { capital: d.capital, ai_url: d.ai_url, ai_model: d.ai_model, ai_key: "" }));
+    Vue.watch(() => s.data, (d) => d && Object.assign(f, { capital: d.capital, ai_url: d.ai_url, ai_model: d.ai_model, ai_key: "" }) && (store.settings = d));
     const save = (body, text) => attempt(async () => { await api("settings", body); toast(text || "已保存"); s.reload(); });
     const ai = () => save({ ai_url: f.ai_url.trim(), ai_model: f.ai_model.trim(), ...(f.ai_key ? { ai_key: f.ai_key.trim() } : {}) });
     const theme = (t) => { window.setTheme(t); save({ theme: t }, "已切换"); };
+    const test = async () => { busy.value = true; const ok = await attempt(() => api("alert/test", {})); busy.value = false; if (ok) toast("已发送。屏幕角落没有出现的话，请检查 Windows 的通知设置和专注模式"); };
     const auto = async (on) => { busy.value = true; await attempt(async () => toast((await api("schedule/" + on, {})).text)); busy.value = false; s.reload(); };
     const backup = () => attempt(async () => toast("已备份到 " + (await api("backup", {})).path));
     const restore = async (e) => {
@@ -169,11 +176,12 @@ export const Settings = {
       const d = await attempt(() => api("restore", file));
       if (d) { toast("已恢复。原来的内容备份在 " + d.kept + (store.settings?.ai_ready ? "。大模型密钥可能要重新填写" : "")); store.version++; s.reload(); }
     };
-    return { s, f, save, ai, theme, auto, backup, restore, busy, store, ...fmt };
+    return { s, f, save, ai, theme, test, auto, backup, restore, busy, store, ...fmt };
   },
   template: `<div class="page" style="max-width:860px"><h1>设置</h1><load :s="s" v-slot="{ d }">
     <div class="card"><h2>投入股市的总资金</h2><p class="muted">用来计算每只买多少股。只保存在这台电脑上。</p><form class="form" style="margin-top:8px" @submit.prevent="save({ capital: f.capital })"><label>金额（元）<input type="number" min="1000" step="any" v-model.number="f.capital" style="width:160px"></label><button class="btn main-btn">保存</button></form></div>
     <div class="card"><h2>每天自动更新</h2><template v-if="d.auto.supported"><p class="muted">每天 21:15 在后台更新，关机错过会在开机后补上。概念名单、资金流和新闻只能当天获取，坚持每天更新，积累的数据才有用。</p><p style="margin:8px 0"><span class="tag" :class="d.auto.on ? 'good' : ''">{{ d.auto.on ? '✓ 已开启' : '未开启' }}</span></p><button class="btn" :disabled="busy" @click="auto(!d.auto.on)">{{ d.auto.on ? '关闭' : '开启' }}</button></template><p class="muted" v-else>{{ d.auto.detail }}</p></div>
+    <div class="card" v-if="d.auto.supported"><h2>持仓卖出提醒</h2><p class="muted">每次更新后检查“自选与持仓”里的股票，触发卖出规则就弹出桌面通知；数据没更新成功也会通知。没卖的每个交易日提醒一次。通知里有股票名称，没有股数和金额。</p><p class="muted" v-if="!d.auto.on" style="color:var(--warn)">还没有开启上面的“每天自动更新”，只有点“更新数据”时才会检查。</p><p style="margin:8px 0"><span class="tag" :class="d.notify ? 'good' : ''">{{ d.notify ? '✓ 已开启' : '已关闭' }}</span></p><button class="btn" @click="save({ notify: !d.notify })">{{ d.notify ? '关闭' : '开启' }}</button> <button class="btn" :disabled="busy" @click="test">发一条试试</button></div>
     <div class="card"><h2>外观</h2><seg style="margin-top:8px" :model-value="d.theme" @update:model-value="theme" :options="[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]"/></div>
     <div class="card"><h2>备份</h2><p class="muted">包含账本、自选、持仓、设置，以及每天积累的概念名单、资金流和新闻（过期就下载不到）。行情可以重新下载，不包含在内。每周更新后会自动备份一次，保留最近 4 份；建议偶尔拷一份到别的硬盘。</p><button class="btn" style="margin-top:8px" @click="backup">立即备份</button> <label class="btn" style="display:inline-block">从备份恢复……<input type="file" accept=".zip" hidden @change="restore"></label></div>
     <div class="card"><h2>大模型（可选）</h2><p class="muted">默认关闭。填写后，可以把个股体检和政策新闻写成通顺的文字。它不选股、不改得分。使用时会把公开的行情统计、公告和新闻标题发给你填的服务商，不发送持仓和资金；费用由服务商向你收取。</p>

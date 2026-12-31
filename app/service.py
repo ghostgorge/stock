@@ -66,7 +66,27 @@ def catch_up(model: Model | None = None) -> int:
 
 
 def update_all(say: Callable[[str], None], workers: int = 4) -> bool:
-    """更新数据 → 体检 → 算因子 → 选股记账 → 回填结果。返回是否全部成功。"""
+    """更新并检查持仓。更新出错也要检查，好让人知道今天没查成。返回是否全部成功。"""
+    try:
+        ok = _update(say, workers)
+    except Exception:
+        _remind(say)
+        raise
+    _remind(say)
+    return ok
+
+
+def _remind(say: Callable[[str], None]) -> None:
+    from app.alerts import remind
+
+    try:
+        remind(say)
+    except Exception as e:  # 提醒出错不能影响更新的结果，但要让人看到
+        say(f"持仓提醒没有完成：{e}")
+
+
+def _update(say: Callable[[str], None], workers: int) -> bool:
+    """更新数据 → 体检 → 算因子 → 选股记账 → 回填结果。"""
     from app.data.check import FAIL, local_checks
     from app.data.update import Sources, Updater
     from app.factors.build import build, folder

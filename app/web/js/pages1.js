@@ -27,7 +27,7 @@ export const Today = {
         <div><button class="btn main-btn" @click="go('pick')">查看选股</button></div>
       </div>
     </div>
-    <div class="note bad" v-if="d.sell.length"><b>持仓里有 {{ d.sell.length }} 只建议卖出：</b> <template v-for="h in d.sell" :key="h.id"><stock :code="h.code" :name="h.name"/> {{ h.advice.replace('卖出：', '') }}　</template></div>
+    <div class="note bad" v-if="d.sell.length"><b>持仓里有 {{ d.sell.length }} 只建议卖出：</b> <template v-for="h in d.sell" :key="h.id"><stock :code="h.code" :name="h.name"/> {{ h.advice }}　</template></div>
     <div class="card"><div class="kvs">
       <div class="kv"><span>上涨家数占比</span><b>{{ pct(d.market.up_ratio, 0) }}</b></div>
       <div class="kv"><span>个股涨跌中位数</span><b :class="tone(d.market.median_pct)">{{ chg(d.market.median_pct) }}</b></div>

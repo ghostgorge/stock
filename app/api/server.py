@@ -21,6 +21,7 @@ from app.api.views import Views
 from app.backup import backup, restore
 from app.codes import normalize
 from app.user import User
+from app.windows import toast
 
 WEB = Path(__file__).parent.parent / "web"
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
@@ -101,6 +102,7 @@ class Settings(BaseModel):
     ai_key: str | None = Field(None, max_length=400)
     theme: str | None = Field(None, pattern="^(auto|light|dark)$")
     agreed: str | None = Field(None, max_length=20)
+    notify: bool | None = None
 
 
 class Location(BaseModel):
@@ -230,6 +232,16 @@ def create(token: str | None = None, views: Views | None = None) -> FastAPI:
     def drop_holding(key: int):
         with User() as u:
             u.drop_holding(key)
+        return {"ok": True}
+
+    @app.post("/api/holding/{key}/mute/{on}")
+    def mute(key: int, on: bool):
+        v.mute(key, on)
+        return {"ok": True}
+
+    @app.post("/api/alert/test")
+    def test_alert():
+        toast("持仓卖出提醒", ["这是一条测试通知。以后有持仓触发卖出规则时，会这样提醒你。"])
         return {"ok": True}
 
     @app.get("/api/settings")

@@ -47,6 +47,11 @@ Type: filesandordirs; Name: "{app}\licenses"
 Source: "..\dist\AStock\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "..\dist\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedWebView2
 
+[Registry]
+; 桌面通知的来源名称和“点通知打开软件”由软件自己登记，这里只负责卸载时清掉
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\GhostGorge.AStock"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\astock"; ValueType: none; Flags: dontcreatekey uninsdeletekey
+
 [Icons]
 Name: "{autoprograms}\{#Name}"; Filename: "{app}\AStock.exe"; Comment: "仅供学习参考，不构成投资建议"
 Name: "{autodesktop}\{#Name}"; Filename: "{app}\AStock.exe"; Tasks: desktop; Comment: "仅供学习参考，不构成投资建议"
