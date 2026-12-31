@@ -243,6 +243,7 @@ def test_push_sends_little_and_hides_the_address(home, monkeypatch, url):
         assert len(sent) == 2 and all(u == url and not kw["allow_redirects"] for u, kw in sent)
         text = sent[1][1]["json"]["content"]["text"] if url == FEISHU else sent[1][1]["json"]["text"]["content"]
         assert "测试" in text and "不构成投资建议" in text and not any(x in text for x in ("13579", "24.68", "私人备注"))
+        monkeypatch.setattr(push.time, "sleep", lambda s: None)
         for reply, why in ((Reply({"code": 19024, "errcode": 93000}, 400), "没有接收"), (Reply(None, 502), "502")):
             monkeypatch.setattr(push.requests, "post", lambda u, _r=reply, **kw: _r)
             r = c.post("/api/push/test", json={})
@@ -252,11 +253,24 @@ def test_push_sends_little_and_hides_the_address(home, monkeypatch, url):
             raise push.requests.ConnectionError(f"failed {u}")
 
         monkeypatch.setattr(push.requests, "post", broken)
-        monkeypatch.setattr(push.time, "sleep", lambda s: None)
         r = c.post("/api/push/test", json={})
         assert "连不上" in r.json()["error"] and "secret" not in r.text
         c.post("/api/settings", json={"push_url": ""})
         assert c.get("/api/settings").json()["push"] == "" and "pushed" not in alerts.channels()
+
+
+def test_busy_service_is_tried_again(home, monkeypatch):
+    with User() as u:
+        u.save({"push_url": FEISHU, "push": "飞书"})
+    replies, waits = [Reply({"code": 11232}), Reply({"code": 0})], []
+    monkeypatch.setattr(push.requests, "post", lambda *_, **kw: replies.pop(0))
+    monkeypatch.setattr(push.time, "sleep", waits.append)
+    push.send(*alerts.TEST)
+    assert waits == [3] and not replies
+    replies[:] = [Reply({"code": 19024})]
+    with pytest.raises(RuntimeError, match="自定义关键词"):
+        push.send(*alerts.TEST)
+    assert waits == [3], "填错了再试也没用"
 
 
 def test_each_way_is_retried_on_its_own(home):
