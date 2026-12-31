@@ -6,7 +6,7 @@ from xml.dom.minidom import parseString
 import pandas as pd
 import pytest
 
-from app import alerts, config, schedule, windows
+from app import alerts, config, push, schedule, windows
 from app.api import server
 from app.data.db import Database
 from app.strategy.gate import market
@@ -42,9 +42,9 @@ def own(code, day, key=None):
         return u.holdings()[-1]["id"]
 
 
-def run(box):
+def run(box, **more):
     said = []
-    alerts.remind(said.append, box)
+    alerts.remind(said.append, {"told": box, **more})
     return "\n".join(said)
 
 
@@ -108,7 +108,7 @@ def test_missed_days_are_checked_and_signals_do_not_fade(home):
     assert Views().holdings()["holdings"][0]["action"] == "持有"
 
 
-def test_mute_only_covers_that_rule(home):
+def test_mute_only_covers_that_rule(home, monkeypatch):
     from fastapi.testclient import TestClient
 
     r, box = run_day(load_model()), Box()
@@ -127,11 +127,8 @@ def test_mute_only_covers_that_rule(home):
         c.post(f"/api/holding/{key}/mute/false", json={})
         assert c.get("/api/today").json()["sell"][0]["code"] == r.table.index[-1]
         assert c.post("/api/settings", json={"notify": False}).status_code == 200 and c.get("/api/settings").json()["notify"] is False
-    with User() as u:
-        u.con.execute("UPDATE alerts SET told = ''")
-        u.con.commit()
-    run(box)
-    assert len(box) == 1, "关掉通知后不再弹"
+    monkeypatch.setattr(alerts.sys, "platform", "win32")
+    assert not alerts.channels(), "关掉通知后不再弹"
 
 
 def test_failed_notice_is_tried_again(home):
@@ -159,7 +156,7 @@ def test_silence_never_means_safe(home, monkeypatch):
         db.set_meta("ready", "0")
     try:
         with User() as u:
-            u.set_note("stale", "")
+            u.set_note("stale-told", "")
         own(run_day(load_model()).table.index[-1], home[-3])
         run(box)
         assert [x[0] for x in box[1:]] == ["持仓没有检查"], "体检没过的数据不能用来判断"
@@ -203,3 +200,91 @@ def test_toast_text_cannot_become_code():
     assert "Remove-Item" not in windows.toast_script(xml)
     assert "%1" not in windows.launcher()
     assert "Register-ScheduledTask" in schedule.script("install", "21:15", *schedule.command())
+
+
+# ---- 手机推送 ----
+FEISHU = "https://open.feishu.cn/open-apis/bot/v2/hook/abcd1234-secret"
+WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcd1234-secret"
+
+
+class Reply:
+    def __init__(self, body, status=200):
+        self.body, self.status_code = body, status
+
+    def json(self):
+        if self.body is None:
+            raise ValueError
+        return self.body
+
+
+def test_only_official_addresses():
+    assert push.kind(FEISHU) == "飞书" and push.kind(f" {WECOM}\n") == "企业微信"
+    for bad in ("", "http" + FEISHU[5:], FEISHU.replace("feishu.cn", "feishu.cn.evil.example"), "https://a@evil.example/open-apis/bot/v2/hook/abcd1234",
+                "https://open.feishu.cn/open-apis/bot/v2/hook/", WECOM.split("?")[0], FEISHU.replace(".cn/", ".cn:8443/")):
+        with pytest.raises(ValueError, match="看不懂"):
+            push.kind(bad)
+
+
+@pytest.mark.parametrize("url", [FEISHU, WECOM])
+def test_push_sends_little_and_hides_the_address(home, monkeypatch, url):
+    from fastapi.testclient import TestClient
+
+    code, sent = run_day(load_model()).table.index[-1], []
+    good = {"code": 0, "msg": "success"} if url == FEISHU else {"errcode": 0, "errmsg": "ok"}
+    monkeypatch.setattr(push.requests, "post", lambda u, **kw: sent.append((u, kw)) or Reply(good))
+    with TestClient(server.create("t"), base_url="http://127.0.0.1", headers={"x-token": "t"}, raise_server_exceptions=False) as c:
+        assert c.post("/api/push/test", json={}).status_code == 409, "默认关闭"
+        assert c.post("/api/settings", json={"push_url": "https://evil.example/x"}).status_code == 400
+        assert c.post("/api/settings", json={"push_url": url}).status_code == 200 and c.post("/api/push/test", json={}).status_code == 200
+        r = c.get("/api/settings")
+        assert r.json()["push"] == push.kind(url) and "secret" not in r.text
+        c.post("/api/holding", json={"code": code, "shares": 13579, "cost": 24.68, "day": f"{home[-3]}", "note": "私人备注"})
+        run(Box(), pushed=push.send)
+        assert len(sent) == 2 and all(u == url and not kw["allow_redirects"] for u, kw in sent)
+        text = sent[1][1]["json"]["content"]["text"] if url == FEISHU else sent[1][1]["json"]["text"]["content"]
+        assert "测试" in text and "不构成投资建议" in text and not any(x in text for x in ("13579", "24.68", "私人备注"))
+        for reply, why in ((Reply({"code": 19024, "errcode": 93000}, 400), "没有接收"), (Reply(None, 502), "502")):
+            monkeypatch.setattr(push.requests, "post", lambda u, _r=reply, **kw: _r)
+            r = c.post("/api/push/test", json={})
+            assert r.status_code == 409 and why in r.json()["error"] and "secret" not in r.text
+
+        def broken(u, **kw):
+            raise push.requests.ConnectionError(f"failed {u}")
+
+        monkeypatch.setattr(push.requests, "post", broken)
+        monkeypatch.setattr(push.time, "sleep", lambda s: None)
+        r = c.post("/api/push/test", json={})
+        assert "连不上" in r.json()["error"] and "secret" not in r.text
+        c.post("/api/settings", json={"push_url": ""})
+        assert c.get("/api/settings").json()["push"] == "" and "pushed" not in alerts.channels()
+
+
+def test_each_way_is_retried_on_its_own(home):
+    """桌面弹出了、手机没发出去：下次只补发手机。"""
+    own(run_day(load_model()).table.index[-1], home[-3])
+    desk, phone = Box(), Box()
+
+    def broken(*_):
+        raise RuntimeError("连不上飞书")
+
+    assert "手机推送没有发出：连不上飞书" in run(desk, pushed=broken)
+    run(desk, pushed=phone)
+    run(desk, pushed=phone)
+    assert len(desk) == len(phone) == 1
+
+
+def test_every_title_contains_the_keyword():
+    x = [{"code": "sh600000", "day": "2026-12-30", "text": "得分低"}]
+    assert push.KEYWORD in alerts.message(x, {}, date(2026, 12, 30), None, datetime(2026, 12, 30, 21))[0] and push.KEYWORD in alerts.TEST[0]
+    assert f'"{push.KEYWORD}没有检查"' in open(alerts.__file__, encoding="utf-8").read()
+
+
+def test_tables_from_the_previous_version_still_work(tmp_path):
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / "u.sqlite") as c:
+        c.execute("CREATE TABLE alerts(holding INTEGER, kind TEXT, day TEXT, text TEXT, told TEXT DEFAULT '', muted INTEGER DEFAULT 0, PRIMARY KEY(holding, kind))")
+    with User(tmp_path / "u.sqlite") as u:
+        u.save_holding("sh600000", 100, 1, "2026-01-05")
+        u.add_alerts([(1, "得分", "2026-01-06", "低")])
+        assert u.due("2026-01-06", "pushed") and u.due("2026-01-06", "told")

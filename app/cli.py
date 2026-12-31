@@ -248,13 +248,16 @@ def schedule(a) -> int:
 
 
 def alert(a) -> int:
-    """检查持仓，触发卖出规则的弹桌面通知。"""
-    from app.alerts import remind
-    from app.windows import toast
+    """检查持仓，触发卖出规则的弹桌面通知并推送到手机。"""
+    from app.alerts import TEST, channels, remind
 
     if a.test:
-        toast("持仓卖出提醒", ["这是一条测试通知。"])
-        print("已发送测试通知")
+        ways = channels()
+        if not ways:
+            raise RuntimeError("没有开启任何提醒方式。请在“设置”里打开")
+        for by, send in ways.items():
+            send(*TEST)
+            print("已发送测试" + {"told": "桌面通知", "pushed": "手机推送"}[by])
         return 0
     remind()
     return 0

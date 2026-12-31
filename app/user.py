@@ -13,12 +13,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS watch(code TEXT PRIMARY KEY, added TEXT, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS holdings(id INTEGER PRIMARY KEY, code TEXT, shares INTEGER, cost REAL, day TEXT, note TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS alerts(holding INTEGER, kind TEXT, day TEXT, text TEXT, told TEXT DEFAULT '', muted INTEGER DEFAULT 0, PRIMARY KEY(holding, kind));
+CREATE TABLE IF NOT EXISTS alerts(holding INTEGER, kind TEXT, day TEXT, text TEXT, told TEXT DEFAULT '', muted INTEGER DEFAULT 0, pushed TEXT DEFAULT '', PRIMARY KEY(holding, kind));
 CREATE TABLE IF NOT EXISTS notes(key TEXT PRIMARY KEY, value TEXT);
 """
 KINDS = ("否决", "到期", "得分")  # 同一只触发多条卖出规则时，先说哪条
-DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto", "agreed": "", "notify": True}
-SECRET = "ai_key"
+DEFAULTS = {"capital": 100_000, "ai_url": "", "ai_model": "", "theme": "auto", "agreed": "", "notify": True, "push": ""}  # push：手机推送用的是哪一家
+SECRETS = ("ai_key", "push_url")
 
 
 class User:
@@ -27,6 +27,8 @@ class User:
         self.con = sqlite3.connect(self.path)
         self.con.row_factory = sqlite3.Row
         self.con.executescript(SCHEMA)
+        if "pushed" not in {r["name"] for r in self.con.execute("PRAGMA table_info(alerts)")}:  # 早一版建的表没有这一列
+            self.con.execute("ALTER TABLE alerts ADD COLUMN pushed TEXT DEFAULT ''")
 
     def __enter__(self):
         return self
@@ -38,19 +40,18 @@ class User:
     def settings(self) -> dict:
         """不含密钥本身，只说明有没有。"""
         d = {r["key"]: json.loads(r["value"]) for r in self.con.execute("SELECT * FROM settings")}
-        return DEFAULTS | {k: v for k, v in d.items() if k in DEFAULTS} | {"ai_ready": bool(d.get(SECRET) and d.get("ai_url") and d.get("ai_model"))}
+        return DEFAULTS | {k: v for k, v in d.items() if k in DEFAULTS} | {"ai_ready": bool(d.get("ai_key") and d.get("ai_url") and d.get("ai_model"))}
 
     def save(self, values: dict) -> None:
         rows = [(k, json.dumps(v, ensure_ascii=False)) for k, v in values.items() if k in DEFAULTS]
-        if SECRET in values:
-            rows.append((SECRET, json.dumps(_seal(values[SECRET]) if values[SECRET] else "")))
+        rows += [(k, json.dumps(_seal(values[k]) if values[k] else "")) for k in SECRETS if k in values]
         with self.con:
             self.con.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", rows)
         if os.name != "nt":
             os.chmod(self.path, 0o600)
 
-    def secret(self) -> str:
-        r = self.con.execute("SELECT value FROM settings WHERE key = ?", [SECRET]).fetchone()
+    def secret(self, key: str = "ai_key") -> str:
+        r = self.con.execute("SELECT value FROM settings WHERE key = ?", [key]).fetchone()
         return _open(json.loads(r["value"])) if r and json.loads(r["value"]) else ""
 
     # ---- 自选和持仓 ----
@@ -107,18 +108,19 @@ class User:
             out.setdefault(r["holding"], []).append(dict(r))
         return out
 
-    def due(self, day: str) -> list[dict]:
-        """day 这天还没提醒过的，每笔持仓一条。"""
+    def due(self, day: str, by: str) -> list[dict]:
+        """day 这天还没提醒过的，每笔持仓一条。by：told 是桌面通知，pushed 是手机推送，各记各的。"""
         a, out = self.alerts(), []
         for h in self.holdings():
             live = [x for x in a.get(h["id"], []) if not x["muted"]]
-            if any(x["told"] < day for x in live):
+            if any(x[by] < day for x in live):
                 out.append({**live[0], "code": h["code"]})
         return out
 
-    def told(self, holdings: list[int], day: str) -> None:
+    def told(self, holdings: list[int], day: str, by: str) -> None:
+        assert by in ("told", "pushed")
         with self.con:
-            self.con.executemany("UPDATE alerts SET told = ? WHERE holding = ?", [(day, h) for h in holdings])
+            self.con.executemany(f"UPDATE alerts SET {by} = ? WHERE holding = ?", [(day, h) for h in holdings])
 
     def mute(self, holding: int, on: bool) -> None:
         with self.con:

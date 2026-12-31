@@ -70,11 +70,11 @@ export const Mine = {
     const mute = (x) => attempt(async () => { await api(`holding/${x.id}/mute/${!x.muted}`, {}); toast(x.muted ? "已恢复提醒" : "这条规则不再提醒；触发别的规则时仍会提醒"); s.reload(); });
     const quiet = Vue.computed(() => {
       const x = store.settings;
-      return !x?.auto?.supported ? "" : !x.auto.on ? "没有开启每天自动更新，只有点“更新数据”时才会检查和提醒。" : !x.notify ? "桌面通知已关闭，只在这里显示。" : "";
+      return !x?.auto?.supported ? "" : !x.auto.on ? "没有开启每天自动更新，只有点“更新数据”时才会检查和提醒。" : !x.notify && !x.push ? "桌面通知和手机推送都没有开，只在这里显示。" : "";
     });
-    return { s, f, open, save, edit, drop, add, w, sure, cancel, today, go, mute, quiet, ...fmt };
+    return { s, f, open, save, edit, drop, add, w, sure, cancel, today, go, mute, quiet, store, ...fmt };
   },
-  template: `<div class="page"><div class="head"><h1>自选与持仓</h1><span class="muted small">只保存在这台电脑上，不会发送出去</span><span class="gap"></span><button class="btn main-btn" @click="open = !open">＋ 记一笔持仓</button></div>
+  template: `<div class="page"><div class="head"><h1>自选与持仓</h1><span class="muted small">只保存在这台电脑上{{ store.settings?.push ? '。手机推送开着，该卖时会把股票名称和原因发到你的' + store.settings.push + '群' : '，不会发送出去' }}</span><span class="gap"></span><button class="btn main-btn" @click="open = !open">＋ 记一笔持仓</button></div>
   <div class="card" v-if="open"><h2>{{ f.id ? '修改持仓' : '记一笔持仓' }}</h2><form class="form" style="margin-top:8px" @submit.prevent="save"><label>股票代码<input type="text" v-model="f.code" placeholder="600519" style="width:120px"></label><label>股数<input type="number" min="1" v-model.number="f.shares" style="width:110px"></label><label>成本价（元）<input type="number" min="0.001" step="any" v-model.number="f.cost" style="width:110px"></label><label>买入日期<input type="date" v-model="f.day" :max="today"></label><label>备注<input type="text" v-model="f.note" maxlength="200"></label><button class="btn main-btn">保存</button><button type="button" class="btn" @click="cancel">取消</button></form></div>
   <load :s="s" v-slot="{ d }">
     <div class="note" v-if="quiet && d.holdings.length">{{ quiet }} <button class="btn sm" @click="go('settings')">去设置</button></div>
@@ -160,13 +160,15 @@ export const Learn = {
 export const Settings = {
   setup() {
     const s = useLoad(async () => { const d = await api("settings"); store.settings = d; return d; });
-    const f = Vue.reactive({ capital: 100000, ai_url: "", ai_model: "", ai_key: "" });
+    const f = Vue.reactive({ capital: 100000, ai_url: "", ai_model: "", ai_key: "", push_url: "" });
     const busy = Vue.ref(false);
     Vue.watch(() => s.data, (d) => d && Object.assign(f, { capital: d.capital, ai_url: d.ai_url, ai_model: d.ai_model, ai_key: "" }) && (store.settings = d));
     const save = (body, text) => attempt(async () => { await api("settings", body); toast(text || "已保存"); s.reload(); });
     const ai = () => save({ ai_url: f.ai_url.trim(), ai_model: f.ai_model.trim(), ...(f.ai_key ? { ai_key: f.ai_key.trim() } : {}) });
     const theme = (t) => { window.setTheme(t); save({ theme: t }, "已切换"); };
     const test = async () => { busy.value = true; const ok = await attempt(() => api("alert/test", {})); busy.value = false; if (ok) toast("已发送。屏幕角落没有出现的话，请检查 Windows 的通知设置和专注模式"); };
+    const push = () => attempt(async () => { await api("settings", { push_url: f.push_url }); f.push_url = ""; s.reload(); await ping(); });
+    const ping = async () => { busy.value = true; const ok = await attempt(() => api("push/test", {})); busy.value = false; if (ok) toast("已发送，请看手机"); };
     const auto = async (on) => { busy.value = true; await attempt(async () => toast((await api("schedule/" + on, {})).text)); busy.value = false; s.reload(); };
     const backup = () => attempt(async () => toast("已备份到 " + (await api("backup", {})).path));
     const restore = async (e) => {
@@ -174,14 +176,18 @@ export const Settings = {
       e.target.value = "";
       if (!file || !confirm(`用“${file.name}”覆盖现在的账本、自选、持仓和设置？\n现在的内容会先自动备份一份。`)) return;
       const d = await attempt(() => api("restore", file));
-      if (d) { toast("已恢复。原来的内容备份在 " + d.kept + (store.settings?.ai_ready ? "。大模型密钥可能要重新填写" : "")); store.version++; s.reload(); }
+      if (d) { toast("已恢复。原来的内容备份在 " + d.kept + (store.settings?.ai_ready || store.settings?.push ? "。换了电脑的话，大模型密钥和手机推送网址要重新填写" : "")); store.version++; s.reload(); }
     };
-    return { s, f, save, ai, theme, test, auto, backup, restore, busy, store, ...fmt };
+    return { s, f, save, ai, theme, test, push, ping, auto, backup, restore, busy, store, ...fmt };
   },
   template: `<div class="page" style="max-width:860px"><h1>设置</h1><load :s="s" v-slot="{ d }">
     <div class="card"><h2>投入股市的总资金</h2><p class="muted">用来计算每只买多少股。只保存在这台电脑上。</p><form class="form" style="margin-top:8px" @submit.prevent="save({ capital: f.capital })"><label>金额（元）<input type="number" min="1000" step="any" v-model.number="f.capital" style="width:160px"></label><button class="btn main-btn">保存</button></form></div>
     <div class="card"><h2>每天自动更新</h2><template v-if="d.auto.supported"><p class="muted">每天 21:15 在后台更新，关机错过会在开机后补上。概念名单、资金流和新闻只能当天获取，坚持每天更新，积累的数据才有用。</p><p style="margin:8px 0"><span class="tag" :class="d.auto.on ? 'good' : ''">{{ d.auto.on ? '✓ 已开启' : '未开启' }}</span></p><button class="btn" :disabled="busy" @click="auto(!d.auto.on)">{{ d.auto.on ? '关闭' : '开启' }}</button></template><p class="muted" v-else>{{ d.auto.detail }}</p></div>
     <div class="card" v-if="d.auto.supported"><h2>持仓卖出提醒</h2><p class="muted">每次更新后检查“自选与持仓”里的股票，触发卖出规则就弹出桌面通知；数据没更新成功也会通知。没卖的每个交易日提醒一次。通知里有股票名称，没有股数和金额。</p><p class="muted" v-if="!d.auto.on" style="color:var(--warn)">还没有开启上面的“每天自动更新”，只有点“更新数据”时才会检查。</p><p style="margin:8px 0"><span class="tag" :class="d.notify ? 'good' : ''">{{ d.notify ? '✓ 已开启' : '已关闭' }}</span></p><button class="btn" @click="save({ notify: !d.notify })">{{ d.notify ? '关闭' : '开启' }}</button> <button class="btn" :disabled="busy" @click="test">发一条试试</button></div>
+    <div class="card"><h2>手机推送</h2><p class="muted">把同样的提醒发到你自己的飞书群或企业微信群，默认关闭。会发送股票名称、卖出原因和日期，不发送股数、成本和金额。请用只有自己的群，群里其他人也看得到。</p>
+      <details style="margin:8px 0"><summary>怎么拿到网址</summary><ul style="margin:6px 0 0;padding-left:20px"><li><b>飞书</b>：建一个只有自己的群 → 群设置 → 群机器人 → 添加“自定义机器人” → 安全设置勾选“自定义关键词”，填“持仓” → 复制 Webhook 地址。</li><li><b>企业微信</b>：在自己的群里添加“消息推送”（旧版叫“群机器人”） → 复制 Webhook 地址。</li></ul></details>
+      <form class="form" @submit.prevent="push"><label style="flex:1 1 320px">Webhook 地址<input type="password" v-model="f.push_url" autocomplete="off" :placeholder="d.push ? '已保存，要换再填' : 'https://……'"></label><button class="btn main-btn" :disabled="busy || !f.push_url">保存并测试</button></form>
+      <p style="margin-top:8px"><span class="tag" :class="d.push ? 'good' : ''">{{ d.push ? '✓ 已开启：' + d.push : '未开启' }}</span> <template v-if="d.push"><button class="btn sm" :disabled="busy" @click="ping">再测一次</button> <button class="btn sm" @click="save({ push_url: '' }, '已关闭手机推送，网址已删除')">关闭</button></template></p></div>
     <div class="card"><h2>外观</h2><seg style="margin-top:8px" :model-value="d.theme" @update:model-value="theme" :options="[['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']]"/></div>
     <div class="card"><h2>备份</h2><p class="muted">包含账本、自选、持仓、设置，以及每天积累的概念名单、资金流和新闻（过期就下载不到）。行情可以重新下载，不包含在内。每周更新后会自动备份一次，保留最近 4 份；建议偶尔拷一份到别的硬盘。</p><button class="btn" style="margin-top:8px" @click="backup">立即备份</button> <label class="btn" style="display:inline-block">从备份恢复……<input type="file" accept=".zip" hidden @change="restore"></label></div>
     <div class="card"><h2>大模型（可选）</h2><p class="muted">默认关闭。填写后，可以把个股体检和政策新闻写成通顺的文字。它不选股、不改得分。使用时会把公开的行情统计、公告和新闻标题发给你填的服务商，不发送持仓和资金；费用由服务商向你收取。</p>
