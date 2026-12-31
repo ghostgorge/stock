@@ -30,17 +30,20 @@ class Outcomes:
 DEFAULT_COSTS = Costs()
 
 
-def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np.ndarray | None = None) -> Outcomes:
+def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np.ndarray | None = None,
+             settled: bool = False) -> Outcomes:
     """exit_signal[d, i] 为真表示 d 日收盘后决定卖出，次日开盘执行。
 
     当天买入的不能当天卖（T+1）。全天封死跌停或停牌卖不出，顺延到能卖的第一个开盘。
+    settled=False：最后 hold 天买入的一律不计，避免只统计到提前卖出的；回测用。
+    settled=True：只要已经卖出就给结果，没卖出的为 NaN；跟踪账本用。
     止损、止盈同一天都碰到时按止损算。开盘就越过止损价的，按开盘价成交。
     """
     T, N = p.shape
     stamp = costs.stamp_rate(p.days)
     ret, held = np.full((T, N), np.nan, "float32"), np.zeros((T, N), "int16")
     # 按买入日排列：第 e 行是第 e 天开盘买入。最后 hold 天买入的看不到完整结局，不计入
-    last_entry = T - rule.hold
+    last_entry = T - 1 if settled else T - rule.hold
     if last_entry <= 1:
         return Outcomes(ret, held, rule)
     entry = p.open[:last_entry].astype("float64")
@@ -80,6 +83,8 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
         price[:rows] = np.where(out, px * (1 - costs.slippage) * net[:, None], price[:rows])
         days_held[:rows][out] = k
         a &= ~out
+    if settled:
+        alive[max(0, T - rule.hold):] = False  # 还没到期也没卖出
     late = np.argwhere(alive)  # 到期那天卖不出的，找之后第一个能卖的开盘
     if len(late):
         e, i = late.T
@@ -90,6 +95,8 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
         price[e, i] = p.open[d, i] * (1 - costs.slippage) * (1 - costs.commission - costs.transfer - stamp[d])
         days_held[e, i] = d - e
         alive[e, i] = False
+    if settled:
+        alive &= p.delisted
     if alive.any():  # 到数据末尾仍没卖掉：长期停牌的按最后收盘价，退市的可能归零
         final = _last_close(p) * (1 - costs.slippage) * (1 - costs.commission - costs.transfer - stamp[-1])
         final = np.where(p.worthless, 0.0, final)

@@ -137,6 +137,74 @@ def study(a) -> int:
     return 0
 
 
+def validate(a) -> int:
+    """逐年向前检验当前策略，对照合格线。"""
+    from app.strategy.score import load_model
+    from app.strategy.validate import run
+
+    r = run(load_model(), stress=not a.quick, say=_logger())
+    print(r["verdict"].to_string(index=False))
+    return 0
+
+
+def pick(a) -> int:
+    """收盘后选股，并记入跟踪账本。"""
+    from datetime import date
+
+    from app.codes import normalize
+    from app.data.db import Database
+    from app.strategy.pick import advise, check_holding, explain, ledger_rows, run_day
+    from app.strategy.score import load_model
+    from app.strategy.view import day_text, explain_text
+    from app.tracking.ledger import Ledger
+
+    model = load_model(a.strategy)
+    with Database() as db:
+        if db.meta("ready") == "0":
+            print("数据体检没有通过，不出信号。请先运行 python -m app update。")
+            return 1
+        names = dict(db.con.execute("SELECT code, name FROM securities").fetchall())
+    r = run_day(model, date.fromisoformat(a.date) if a.date else None)
+    if a.why:
+        code = normalize(a.why)
+        print(explain_text(r, model, code, names.get(code, ""), explain(r, code)))
+        return 0
+    holding = tuple(normalize(x) for x in a.holding.replace("，", ",").split(",") if x)
+    buy, watch = advise(r, model, a.capital, holding)
+    print(day_text(r, model, buy, watch, names, a.capital, {c: check_holding(r, model, c) for c in holding}))
+    if a.date:
+        print("\n补看历史日期，不记入账本。")
+        return 0
+    plain, _ = advise(r, model, a.capital)  # 账本与个人持仓无关
+    with Ledger() as book:
+        new = book.record(r.day, model.name, model.version, r.level, r.exposure, len(r.table), ledger_rows(r, model, plain))
+    print("\n" + ("已记入跟踪账本。" if new else "今天已经记过，账本不重复记录。"))
+    return 0
+
+
+def track(_) -> int:
+    """回填历次选股的真实结果。"""
+    from app.strategy.score import load_model
+    from app.tracking.ledger import Ledger
+    from app.tracking.review import backfill, summary
+
+    with Ledger() as book:
+        if bad := book.verify():
+            print(f"账本第 {bad} 条记录被改动过，以下统计不可信。")
+        n = backfill(book, load_model())
+        total, d = len(book.picks()), summary(book)
+    print(f"账本共 {total} 条选股记录，本次新回填 {n} 条结果。")
+    if d.empty:
+        print("还没有到期的记录。选出后至少要等 6 个交易日。")
+        return 0
+    for c in ("胜率", "每笔平均", "同期随机"):
+        d[c] = (d[c] * 100).round(2).astype(str) + "%"
+    print(d.round(2).to_string(index=False))
+    if d["已结束"].max() < 400:
+        print("\n样本不足 400 笔，胜率还分辨不出好坏，不要据此下结论。")
+    return 0
+
+
 def report(a) -> int:
     from app.factors.report import stock_report
 
@@ -214,6 +282,17 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("study", help="用历史数据检验因子和排雷规则（2016–2025 年，2026 年封存）")
     s.add_argument("what", nargs="*", choices=["random", "risk", "factors"], help="只做其中几项，默认全部")
     s.set_defaults(fn=study)
+    s = sub.add_parser("pick", help="今日选股：市场闸门、候选股、仓位")
+    s.add_argument("--capital", type=float, default=100_000, help="总资金，默认 100000")
+    s.add_argument("--holding", default="", help="已持有的股票，逗号分隔；会给出是否该卖")
+    s.add_argument("--why", help="查看某只股票的得分明细")
+    s.add_argument("--date", help="补看历史某天，如 2026-12-30")
+    s.add_argument("--strategy", default="swing", help=argparse.SUPPRESS)
+    s.set_defaults(fn=pick)
+    sub.add_parser("track", help="跟踪账本：历次选股后来涨跌如何").set_defaults(fn=track)
+    s = sub.add_parser("validate", help="逐年向前检验策略是否达标")
+    s.add_argument("--quick", action="store_true", help="不做参数浮动")
+    s.set_defaults(fn=validate)
     s = sub.add_parser("report", help="个股体检：趋势、筹码、估值、业绩、资金、风险")
     s.add_argument("code")
     s.add_argument("--date", type=_date, help="查看某一天的情况，如 2025-06-30")

@@ -16,6 +16,7 @@ class Plan:
     slots: int = 5  # 最多同时持有几只，每只的目标仓位 = 总资产 ÷ slots
     rule: Rule = field(default_factory=Rule)
     costs: Costs = field(default_factory=Costs)
+    per_group: int | None = None  # 同一行业最多同时持有几只
 
 
 @dataclass
@@ -73,13 +74,15 @@ class _Position:
     hfq: float  # 上次见到的复权因子
     price: float  # 最近收盘价（真实价格）
     pending: str = ""
+    group: int = -1
 
 
 def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal: np.ndarray | None = None,
-             exposure: np.ndarray | None = None) -> Result:
+             exposure: np.ndarray | None = None, groups: np.ndarray | None = None) -> Result:
     """score[d, i]：d 日收盘后的得分，NaN 表示不选；空出的仓位在次日开盘按得分从高到低买入。
 
     exposure[d]：d 日收盘后决定的总仓位上限（0–1），只限制新开仓。
+    groups[d, i]：行业编号，配合 plan.per_group 限制行业集中度。
     除权按“红利再投入”处理：持股数随复权因子增加，不扣红利税。
     卖出先于买入，开盘卖出的钱当天可以再买；盘中止损的钱次日才用。
     """
@@ -129,9 +132,14 @@ def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal:
                     break
                 if i in held or not p.can_buy[d, i]:
                     continue
+                g = -1 if groups is None else groups[d - 1, i]
+                if plan.per_group and sum(q.group == g for q in held.values()) >= plan.per_group:
+                    continue
                 h = float(p.hfq[d, i])
                 px = float(p.open[d, i]) / h * (1 + costs.slippage)
                 budget = min(total / plan.slots, cash, room)
+                if budget < total / plan.slots / 2:  # 剩余额度太小就不开仓，免得只能挑低价股凑数
+                    break
                 n = lot(p.codes[i], budget / px)
                 while n and n * px + costs.fee(n * px) > cash + 1e-6:
                     n = lot(p.codes[i], n - (1 if p.codes[i][2:5] in ("688", "689") else 100))
@@ -140,7 +148,8 @@ def simulate(p: Panel, score: np.ndarray, plan: Plan | None = None, exit_signal:
                 fee = costs.fee(n * px)
                 cash -= n * px + fee
                 room -= n * px
-                held[i] = _Position(int(i), n, d, n * px + fee, float(p.open[d, i]) * (1 + costs.slippage), h, px)
+                held[i] = _Position(int(i), n, d, n * px + fee, float(p.open[d, i]) * (1 + costs.slippage), h, px,
+                                    group=int(g))
                 fills.append((p.days[d], p.codes[i], "买", n, px, fee))
         # 盘中止损止盈，当天买入的不能卖
         if rule.stop is not None or rule.take is not None:

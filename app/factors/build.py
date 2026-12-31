@@ -286,5 +286,6 @@ def load(columns: list[str] | None = None, start: date | None = None, end: date 
     tail = f"QUALIFY row_number() OVER (PARTITION BY code ORDER BY date DESC) <= {int(last)}" if last else ""
     src = ", ".join(f"'{f.as_posix()}'" for f in files)
     with duckdb.connect() as con:
+        con.execute("SET enable_progress_bar = false")
         return con.execute(f"SELECT {cols} FROM read_parquet([{src}]) WHERE {' AND '.join(where) or 'true'} "
                            f"{tail} ORDER BY date, code").df()

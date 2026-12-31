@@ -24,16 +24,17 @@ WITH x AS (
     close / avg(close) OVER (w ROWS 59 PRECEDING) - 1 AS bias60,
     close / avg(close) OVER (w ROWS 119 PRECEDING) - 1 AS bias120,
     close / lag(close, 20) OVER w - 1 AS ret20
-  FROM index_daily WHERE code IN ('sh000300', 'sh000852') WINDOW w AS (PARTITION BY code ORDER BY date)
+  FROM index_daily WHERE code IN ('sh000300', 'sh000852', 'sh000905') WINDOW w AS (PARTITION BY code ORDER BY date)
 )
 SELECT b.*, amount / avg(amount) OVER (ORDER BY b.date ROWS 19 PRECEDING) AS amount_ratio,
   h.close AS hs300, h.bias20 AS hs300_bias20, h.bias60 AS hs300_bias60, h.bias120 AS hs300_bias120,
   h.ret20 AS hs300_ret20,
   z.close AS zz1000, z.bias20 AS zz1000_bias20, z.bias60 AS zz1000_bias60, z.bias120 AS zz1000_bias120,
-  z.ret20 AS zz1000_ret20,
+  z.ret20 AS zz1000_ret20, m.close AS zz500,
   y.cn10y / 100 AS cn10y, market_ep - y.cn10y / 100 AS erp
 FROM b LEFT JOIN i h ON h.code = 'sh000300' AND h.date = b.date
   LEFT JOIN i z ON z.code = 'sh000852' AND z.date = b.date
+  LEFT JOIN i m ON m.code = 'sh000905' AND m.date = b.date
   ASOF LEFT JOIN bond_yield y ON b.date >= y.date
 ORDER BY b.date
 """
