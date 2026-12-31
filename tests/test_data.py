@@ -1,5 +1,6 @@
 """数据底座的离线测试：用假数据源，不联网。"""
 
+import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -31,7 +32,7 @@ class FakeSina:
     def __init__(self, days):
         self.days, self.calls, self.fail, self.die_after = days, [], set(), None
         self.names = {"sh600001": "甲", "sz000002": "乙"}
-        self.ex_day = None
+        self.ex_day = self.recent_dies = None
         self.cap = {"sh600001": 1e6, "sz000002": 1e6}
 
     def close_of(self, code, d):
@@ -49,6 +50,14 @@ class FakeSina:
             return bars([], [])
         days = [d for d in self.days if d <= date(2015, 1, 20)] if code == "sh600003" else self.days
         return bars(days, [self.close_of(code, d) for d in days])
+
+    def recent(self, code, n):
+        self.calls.append(("recent", code))
+        if self.recent_dies and len([c for c in self.calls if c[0] == "recent"]) > self.recent_dies:
+            time.sleep(0.2)  # 让前一只先存好
+            raise SourceDown("断网")
+        days = self.days[-n:]
+        return bars(days, [self.close_of(code, d) for d in days]).drop(columns="amount")
 
     def factors(self, code):
         self.calls.append(("factors", code))
@@ -83,9 +92,32 @@ class FakeCninfo:
                              "cdr": False})
 
 
+class FakeTencent:
+    """收盘价和新浪一致；wrong 里的除外。除权标记总是漏，靠东财发现。"""
+
+    def __init__(self, sina):
+        self.sina, self.wrong, self.block = sina, set(), 1
+
+    def recent(self, code, n):
+        days = self.sina.days[-n:]
+        px = [self.sina.close_of(code, d) + (1 if code in self.wrong else 0) for d in days]
+        return pd.DataFrame({"date": pd.to_datetime(days), "close": px, "ex": False,
+                             "amount": [p * 1000 * self.block for p in px]})
+
+
+class FakePreclose:
+    def __init__(self, sina):
+        self.sina = sina
+
+    def preclose(self, day):
+        p = max(d for d in self.sina.days if d < day)
+        return {c: 5.0 if (c, day) == ("sz000002", self.sina.ex_day) else self.sina.close_of(c, p) for c in self.sina.names}
+
+
 class FakeSources:
     def __init__(self, day):
         self.sina, self.cninfo = FakeSina([d for d in DAYS if d <= day]), FakeCninfo()
+        self.tencent, self.em = FakeTencent(self.sina), FakePreclose(self.sina)
 
 
 @pytest.fixture
@@ -146,10 +178,69 @@ def test_wrong_snapshot_shares_are_not_stored(db):
 
 def test_missed_days_are_backfilled(db):
     updater(db, FakeSources(D1), D1).run(BASE)
-    src = FakeSources(D3)  # D2 没开机
-    updater(db, src, D3).run(BASE)
+    src = FakeSources(D3)  # D2 没开机，当天还有一只除权
+    src.sina.ex_day = D2
+    assert updater(db, src, D3).run(BASE)["daily"] == "完成"
     assert db.one("SELECT count(*) FROM daily WHERE date IN (?, ?)", [D2, D3]) == 4
-    assert ("shares", "sh600001") not in src.sina.calls  # 股本没变就不重复下载
+    assert {f for f, _ in src.sina.calls if f in ("recent", "factors", "shares")} == {"recent", "factors"}
+    assert ("bars", "sz000002") not in src.sina.calls[:-2]  # 没有重下全部历史，最后两次是核对快照的日期
+    assert ("factors", "sh600001") not in src.sina.calls  # 没除权的不查
+    k = db.df("SELECT * FROM kline WHERE code = 'sz000002' ORDER BY date").set_index("date")
+    assert (k.loc[T(D2), "preclose"], k.loc[T(D2), "hfq"], k.loc[T(D3), "preclose"]) == (5.0, 2.0, 5.0)
+    assert k.loc[T(D2), "amount"] == 5e3  # 成交额来自腾讯
+
+
+def test_missed_day_filled_in_daytime(db):
+    updater(db, FakeSources(D1), D1).run(BASE)
+    src = FakeSources(D3)
+    src.sina.cap["sh600001"] = 2e6  # 期间有解禁
+    u = Updater(db, src, now=datetime(D3.year, D3.month, D3.day, 10), workers=1, say=lambda _: None)  # 盘中，今天的还没定
+    assert u.day == D2 and u.run(BASE)["daily"] == "完成"
+    assert db.one("SELECT max(date) FROM daily") == D2 and db.meta("daily_day") == str(D2)
+    assert not [c for f, c in src.sina.calls if f == "bars" and c in src.sina.names]
+    assert db.one("SELECT max(float_shares) FROM shares") == 2e6
+    src = FakeSources(D3)
+    src.sina.cap["sh600001"] = 2e6
+    assert updater(db, src, D3).run(BASE)["daily"] == "完成"  # 晚上再更新，只追加当天
+    assert not [c for f, c in src.sina.calls if f == "recent"] and db.meta("daily_day") == str(D3)
+
+
+@pytest.mark.parametrize("broken", ["腾讯对不上", "含大宗交易", "因子没更新", "东财取不到"])
+def test_doubtful_gap_goes_to_full_download(db, broken):
+    updater(db, FakeSources(D1), D1).run(BASE)
+    src = FakeSources(D3)
+    if broken == "腾讯对不上":
+        src.tencent.wrong = {"sz000002"}
+    elif broken == "含大宗交易":
+        src.tencent.block = 3
+    elif broken == "因子没更新":
+        src.em.preclose = lambda day: {"sh600001": 10.0, "sz000002": 9.0}
+    else:
+        def fail(day):
+            raise FetchError("不完整")
+        src.em.preclose = fail
+    assert updater(db, src, D3).run(BASE)["daily"] == "完成"
+    assert ("bars", "sz000002") in src.sina.calls
+    assert db.one("SELECT count(*) FROM daily WHERE date IN (?, ?)", [D2, D3]) == 4
+
+
+def test_interrupted_gap_resumes(db):
+    updater(db, FakeSources(D1), D1).run(BASE)
+    src = FakeSources(D3)
+    src.sina.recent_dies, src.sina.die_after = 1, 0  # 补完一只后断网
+    assert updater(db, src, D3).run(["daily"])["daily"] == "失败"
+    assert sorted(x[1] for x in db.done("daily").values()).count("filled") == 1
+    src = FakeSources(D3)
+    assert updater(db, src, D3).run(["daily"])["daily"] == "完成"
+    assert len([c for f, c in src.sina.calls if f == "recent"]) == 1  # 只补剩下的那只
+
+
+def test_long_gap_downloads_everything(db, monkeypatch):
+    monkeypatch.setattr(config, "MAX_GAP", 1)
+    updater(db, FakeSources(D1), D1).run(BASE)
+    src = FakeSources(date(2015, 3, 5))
+    updater(db, src, date(2015, 3, 5)).run(BASE)
+    assert not [c for f, c in src.sina.calls if f == "recent"] and ("bars", "sh600001") in src.sina.calls
 
 
 def test_resume_after_network_loss(db):
