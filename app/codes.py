@@ -34,3 +34,8 @@ def board(code: str) -> str:
     if code[2:5] in ("300", "301", "302"):
         return "创业板"
     return "主板"
+
+
+def is_st(name: str) -> bool:
+    """简称是否表示风险警示或退市整理。与数据库视图 names 的判断一致。"""
+    return "ST" in name.upper() or name.startswith("退") or name.endswith("退")

@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from app import config
-from app.codes import board, is_old_bj, normalize
+from app.codes import board, is_old_bj, is_st, normalize
 from app.data.db import Database
 from app.data.http import FetchError, Http, NotFound, SourceDown
 from app.data.sources import aks
@@ -565,11 +565,11 @@ class Updater:
         return f"{len(todo)} 批，{n} 条"
 
     def st_names(self) -> str:
-        """相邻两次见到的简称，一次是 ST 一次不是，就在中间细查，把戴帽摘帽日期定位到公告当天。"""
+        """相邻两次见到的简称，一次是 ST 一次不是，就在中间二分查找，把戴帽摘帽日期定位到公告当天。"""
         done = self.db.done("st_names")
         d = self.db.df("""WITH x AS (SELECT code, date, st, lag(st) OVER w AS st0, lag(date) OVER w AS date0 FROM names
               WINDOW w AS (PARTITION BY code ORDER BY date))
-            SELECT x.code, x.date0, x.date, s.org_id FROM x JOIN securities s USING (code)
+            SELECT x.code, x.date0, x.date, x.st, s.org_id FROM x JOIN securities s USING (code)
             WHERE x.st <> x.st0 AND x.date - x.date0 > 1 AND s.org_id IS NOT NULL""")
         todo = {f"{r.code}|{r.date0:%Y%m%d}|{r.date:%Y%m%d}": r for r in d.itertuples()}
         todo = {k: r for k, r in todo.items() if k not in done}
@@ -579,15 +579,35 @@ class Updater:
 
         def fetch(k: str):
             r = todo[k]
-            return self.src.cninfo.names(r.code, r.org_id, r.date0.date(), r.date.date())
+            lo, hi, found = r.date0.date(), r.date.date(), []
+            step = timedelta(days=8)  # 变化多半紧跟在上一条公告之后，先看近处，再逐步放大
+            while hi - lo > timedelta(days=1):
+                mid = lo + min(step, (hi - lo + timedelta(days=1)) // 2)
+                step *= 4
+                n = self.src.cninfo.names(r.code, r.org_id, lo + timedelta(days=1), mid)
+                found.append(n)
+                new = [x == r.st for x in n["name"].map(is_st)]
+                if not new:
+                    lo = mid  # 这段没有公告
+                elif new[-1]:
+                    hi = n["date"].iloc[max((i for i, x in enumerate(new) if not x), default=-1) + 1]
+                    if not all(new):
+                        break
+                else:
+                    lo = n["date"].iloc[-1]
+            return pd.concat(found).drop_duplicates() if found else None
 
-        for k, n in self._map(fetch, list(todo), workers=2):
+        t = time.monotonic()
+        for i, (k, n) in enumerate(self._map(fetch, list(todo), workers=3), 1):
+            if i % 100 == 0:
+                self.say(f"    ST 历史 {i}/{len(todo)}，预计还需 "
+                         f"{(time.monotonic() - t) / i * (len(todo) - i) / 60:.0f} 分钟")
             if isinstance(n, Exception):
                 failed += 1
                 continue
             with self.db.tx():
                 self.db.add("name_obs", n)
-                self.db.log("st_names", [(k, self.day, "ok", len(n), "")])
+                self.db.log("st_names", [(k, self.day, "ok", 0 if n is None else len(n), "")])
         if failed:
             raise FetchError(f"{failed}/{len(todo)} 处失败，重新运行会补上")
         n = self.db.one("SELECT count(DISTINCT code) FROM st_period")

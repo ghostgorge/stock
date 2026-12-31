@@ -67,11 +67,11 @@ class Cninfo:
         return d
 
     def names(self, code: str, org_id: str, start: date, end: date) -> pd.DataFrame:
-        """某公司一段时间内各公告发布当时的股票简称，用来定位改名（戴帽、摘帽）的日期。"""
-        rows, _ = self._pages(f"{start}~{end}", stock=f"{code[2:]},{org_id}")
+        """某公司一段时间内最新 30 条公告发布当时的股票简称，按日期升序。"""
+        rows = self._query(f"{start}~{end}", 1, stock=f"{code[2:]},{org_id}")["announcements"]
         if not rows:
             return pd.DataFrame(columns=["code", "date", "name"])
-        d = self._frame(rows)
+        d = self._frame(rows).sort_values("time")
         return pd.DataFrame({"code": code, "date": d["time"].dt.date, "name": d["name"]}).drop_duplicates()
 
     @staticmethod

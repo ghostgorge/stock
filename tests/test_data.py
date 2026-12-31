@@ -1,6 +1,6 @@
 """数据底座的离线测试：用假数据源，不联网。"""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -344,3 +344,73 @@ def test_schedule_script_quotes_paths():
     from app.cli import schedule_script
     s = schedule_script("install", "21:15", Path("C:/Py/python.exe"), Path("D:/it's 股票"))
     assert "-WorkingDirectory 'D:/it''s 股票'" in s.replace("\\", "/") and "-StartWhenAvailable" in s
+
+
+# ---- P2 数据步骤 ----
+class FakeEM:
+    """按日期区间返回一行；fail 里的起始日报错。"""
+
+    def __init__(self):
+        self.asked, self.fail = [], set()
+
+    def table(self, name, start, end):
+        self.asked.append(start)
+        if start in self.fail:
+            raise FetchError("断网")
+        return pd.DataFrame({"code": ["sh600000"], "date": [end], "ratio": [float(end.month)]})
+
+
+def test_series_resumes_and_rechecks_recent(db):
+    u = updater(db, FakeSources(DAYS[-1]), DAYS[-1])
+    em = u.src.em = FakeEM()
+    u.run(["calendar"])
+    spans = {date(2015, m, 1): (date(2015, m, 1), date(2015, m, 28)) for m in (1, 2, 3)}
+    em.fail = {date(2015, 2, 1)}
+    with pytest.raises(FetchError):
+        u._series("unlock", spans, "date", {date(2015, 3, 1)})
+    em.fail, em.asked = set(), []
+    u._series("unlock", spans, "date", {date(2015, 3, 1)})
+    assert em.asked == [date(2015, 2, 1)]  # 只补失败的
+    assert db.one("SELECT count(*) FROM unlock") == 3
+    u.day += timedelta(days=1)
+    em.asked = []
+    u._series("unlock", spans, "date", {date(2015, 3, 1)})
+    assert em.asked == [date(2015, 3, 1)]  # 第二天只复查近期
+    assert db.one("SELECT count(*) FROM unlock") == 3  # 替换而不是重复
+
+
+def test_st_history_is_located_from_notice_names(db):
+    """只知道 1 月是普通名称、6 月是 ST，细查公告后定位到改名那天。"""
+    u = updater(db, FakeSources(DAYS[-1]), DAYS[-1])
+    u.run(["calendar"])
+    db.add("securities", pd.DataFrame([{"code": "sh600001", "name": "ST甲", "status": "在市", "org_id": "x"}]))
+    db.add("risk_events", pd.DataFrame([
+        {"id": "1", "code": "600001", "name": "甲股份", "time": pd.Timestamp("2015-01-10 18:00")},
+        {"id": "2", "code": "600001", "name": "*ST甲", "time": pd.Timestamp("2015-06-10 18:00")}]))
+    asked = []
+    seen = [(date(2015, m, d), "*ST甲" if (m, d) >= (4, 30) else "甲股份")
+            for m, d in ((1, 20), (2, 3), (4, 21), (4, 30), (5, 6), (5, 29))]
+
+    def names(code, org, a, b):
+        asked.append((code, org, a, b))
+        rows = [x for x in seen if a <= x[0] <= b]
+        return pd.DataFrame({"code": code, "date": [x[0] for x in rows], "name": [x[1] for x in rows]})
+
+    u.src.cninfo.names = names
+    assert u.run(["st_names"]) == {"st_names": "完成"}
+    assert len(asked) <= 9
+    assert db.con.execute("SELECT start_date, end_date FROM st_period").fetchall() == [
+        (date(2015, 4, 30), date(9999, 12, 31))]
+    n = len(asked)
+    u.run(["st_names"])
+    u.run(["st_names"])
+    assert len(asked) <= n + 4  # 缩小后的区间最多再查一轮，之后不再重复
+
+
+def test_eastmoney_table_maps_columns():
+    row = {"SECURITY_CODE": "600000", "FREE_DATE": "2025-06-03 00:00:00", "FREE_SHARES_TYPE": "首发",
+           "CURRENT_FREE_SHARES": "12.5", "FREE_RATIO": 0.1, "TOTAL_RATIO": 0.05}
+    http = FakeHttp(lambda kw: {"result": {"data": [row, {**row, "SECURITY_CODE": "900901"}], "pages": 1, "count": 2}})
+    d = EastMoney(http).table("unlock", date(2025, 6, 1), date(2025, 6, 30))
+    assert d.to_dict("records") == [{"code": "sh600000", "date": date(2025, 6, 3), "kind": "首发", "shares": 12.5,
+                                     "ratio": 0.1, "total_ratio": 0.05}]
