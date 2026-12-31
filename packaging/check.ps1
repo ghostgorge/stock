@@ -23,7 +23,7 @@ function Look {  # 失败时留下现场：日志、进程、截图
   $b.Save("$PWD\screen.png")
 }
 function Click($Mode) {  # 打开真正的软件窗口，用调试端口从外面点
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+  $env:STOCK_DEBUG_PORT = '9333'
   $p = Start-Process "$app\AStock.exe" -PassThru
   try {
     & $node "$PSScriptRoot\check_ui.js" $Mode | Out-Host
@@ -33,7 +33,7 @@ function Click($Mode) {  # 打开真正的软件窗口，用调试端口从外�
     if ((Get-Process AStock).Count -ne 1) { throw '同时开了两个窗口' }
   } finally {
     if (-not $p.HasExited) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { $p.Kill(); throw '窗口关不掉' } }
-    Remove-Item env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    Remove-Item env:STOCK_DEBUG_PORT
   }
 }
 

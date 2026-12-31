@@ -95,6 +95,8 @@ def main(browser: bool = False, port: int = 0) -> int:
         try:
             import webview
 
+            if port_ := os.environ.get("STOCK_DEBUG_PORT"):  # 只给安装包的自动检查用，平时不开
+                webview.settings["REMOTE_DEBUGGING_PORT"] = int(port_)
             window = webview.create_window(TITLE, url, width=1360, height=880, min_size=(1000, 640), js_api=Bridge(), text_select=True)
 
             def closing():
