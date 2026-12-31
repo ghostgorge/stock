@@ -129,6 +129,14 @@ def factors(a) -> int:
     return 0
 
 
+def study(a) -> int:
+    """检验随机选股、因子、排雷规则。"""
+    from app.backtest.study import run
+
+    run(tuple(a.what) or ("random", "risk", "factors"), say=_logger())
+    return 0
+
+
 def report(a) -> int:
     from app.factors.report import stock_report
 
@@ -203,6 +211,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--all", action="store_true", help="从 2016 年起全部重算")
     s.add_argument("--workers", type=int, help="进程数，缺省为处理器数减一")
     s.set_defaults(fn=factors)
+    s = sub.add_parser("study", help="用历史数据检验因子和排雷规则（2016–2025 年，2026 年封存）")
+    s.add_argument("what", nargs="*", choices=["random", "risk", "factors"], help="只做其中几项，默认全部")
+    s.set_defaults(fn=study)
     s = sub.add_parser("report", help="个股体检：趋势、筹码、估值、业绩、资金、风险")
     s.add_argument("code")
     s.add_argument("--date", type=_date, help="查看某一天的情况，如 2025-06-30")

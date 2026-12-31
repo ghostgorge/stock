@@ -4,7 +4,7 @@
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -43,7 +43,6 @@ class Panel:
     worthless: np.ndarray  # 退市时是否按归零处理（ST、退市整理或股价低于 2 元；被合并的不算）
     universe: np.ndarray | None = None  # 可以考虑买入的股票日
     path: Path | None = None
-    _cache: dict = field(default_factory=dict, repr=False)
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -61,10 +60,18 @@ class Panel:
         out[r[ok], c[ok]] = frame[column].to_numpy()[ok]
         return out
 
+    def factors(self, names: list[str]) -> dict[str, np.ndarray]:
+        """几个因子的矩阵。一起读比逐个读快得多。"""
+        d = load(names, _day(self.days[0]), _day(self.days[-1]), path=self.path)
+        r, c, ok = self.index(d)
+        r, c, out = r[ok], c[ok], {}
+        for n in names:
+            out[n] = np.full(self.shape, np.nan, "float32")
+            out[n][r, c] = d[n].to_numpy(dtype="float32", na_value=np.nan)[ok]
+        return out
+
     def factor(self, name: str) -> np.ndarray:
-        """某个因子的矩阵，用到时才读。"""
-        d = load([name], _day(self.days[0]), _day(self.days[-1]), path=self.path)
-        return self.matrix(d.astype({name: "float32"}), name)
+        return self.factors([name])[name]
 
     def groups(self, name: str = "industry") -> np.ndarray:
         """文字类字段转成整数编号，缺失为 -1。"""
@@ -77,7 +84,7 @@ def _day(x) -> date:
     return pd.Timestamp(x).date()
 
 
-def from_frame(d: pd.DataFrame, delisted: Iterable[str] = (), last_day=None) -> Panel:
+def from_frame(d: pd.DataFrame, delisted: Iterable[str] = ()) -> Panel:
     """d：code, date, open, high, low, close, preclose, hfq, st, board。价格为当时的真实价格。"""
     d = d.sort_values(["code", "date"], kind="stable").reset_index(drop=True)
     days = np.unique(d["date"].to_numpy().astype("datetime64[D]"))
@@ -95,9 +102,9 @@ def from_frame(d: pd.DataFrame, delisted: Iterable[str] = (), last_day=None) -> 
         d[f"_{k}"] = raw[k] * d["hfq"].to_numpy(float)
     last = d.drop_duplicates("code", keep="last").set_index("code").reindex(codes)
     gone = np.isin(codes, list(delisted))
-    p = Panel(days, codes, *(np.empty(0),) * 5, *(np.empty(0, bool),) * 2, gone,
+    blank = np.empty((len(days), len(codes)), "float32")
+    p = Panel(days, codes, *(blank,) * 5, *(blank.astype(bool),) * 2, gone,
               gone & (last["st"].to_numpy(bool) | (last["close"].to_numpy(float) < 2)))
-    p.open = np.empty((len(days), len(codes)))
     for k in ("open", "high", "low", "close"):
         setattr(p, k, p.matrix(d, f"_{k}"))
     p.hfq = p.matrix(d, "hfq")
@@ -118,12 +125,27 @@ def load_panel(start: date = config.FACTOR_START, end: date | None = None, unsea
             f"SELECT code FROM {src} GROUP BY code HAVING max(date) < (SELECT max(date) - 60 FROM {src})").fetchall()]
     p = from_frame(load(_PRICE, start, end, path=path).query("board != '北交所'"), gone)
     p.path = path
+    out = [*VETO, LIQUID, SEASONED]
     p.universe = np.zeros(p.shape, bool)
-    for year in range(start.year, end.year + 1):
-        d = load(_FLAGS, max(start, date(year, 1, 1)), min(end, date(year, 12, 31)), path=path)
+    for d, f in _flags_by_year(p):
+        p.universe |= p.matrix(d.assign(ok=~f[out].any(axis=1)), "ok", bool, False)
+    return p
+
+
+def risk_flags(p: Panel) -> dict[str, np.ndarray]:
+    """每条排雷规则一个矩阵。"""
+    out: dict[str, np.ndarray] = {}
+    for d, f in _flags_by_year(p):
+        for name in f.columns:
+            m = p.matrix(d.assign(x=f[name]), "x", bool, False)
+            out[name] = out[name] | m if name in out else m
+    return out
+
+
+def _flags_by_year(p: Panel):
+    first, last = _day(p.days[0]), _day(p.days[-1])
+    for year in range(first.year, last.year + 1):
+        d = load(_FLAGS, max(first, date(year, 1, 1)), min(last, date(year, 12, 31)), path=p.path)
         d = d[d["board"] != "北交所"]
         if len(d):
-            f = flags(d)
-            ok = ~f[[*VETO, LIQUID, SEASONED]].any(axis=1)
-            p.universe |= p.matrix(d[["code", "date"]].assign(ok=ok), "ok", bool, False)
-    return p
+            yield d[["code", "date"]], flags(d)

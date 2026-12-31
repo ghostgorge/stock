@@ -227,3 +227,76 @@ def test_sealed_year_cannot_be_read_by_accident(tmp_path):
 
     with pytest.raises(Sealed):
         load_panel(end=date(2026, 3, 1), path=tmp_path)
+
+
+# ---- 因子检验 ----
+def factor_world(seed=0, n=300, t=900):
+    """good 预示未来收益更高，bad 相反，noise 无关；flip 前半段有效、后半段反过来。"""
+    g = np.random.default_rng(seed)
+    days = pd.bdate_range("2019-06-03", periods=t)
+    good, noise = g.normal(size=(t // 20 + 1, n)).repeat(20, 0)[:t], g.normal(size=(t, n))
+    late = (days >= "2021-01-01")[:, None]
+    r = 0.002 * np.vstack([np.zeros(n), good[:-1]]) + g.normal(0, 0.02, (t, n))
+    c = 10 * np.exp(np.cumsum(r, 0))
+    o = np.vstack([np.full(n, 10.0), c[:-1]])
+    d = pd.DataFrame({"code": np.tile([f"sh60{i:04d}" for i in range(n)], t), "date": days.repeat(n)})
+    d = d.assign(open=o.ravel(), close=c.ravel(), high=np.maximum(o, c).ravel(), low=np.minimum(o, c).ravel(),
+                 preclose=o.ravel(), hfq=1.0, st=False, board="科创板")
+    p = from_frame(d)
+    p.universe = np.isfinite(p.close)
+    data = {"good": good, "bad": -good, "noise": noise, "flip": np.where(late, -good, good),
+            "total_mv": np.exp(g.normal(size=(1, n))).repeat(t, 0) * 1e10}
+    p.factors = lambda names: {n: data[n].astype("float32") for n in names}
+    p.groups = lambda name="industry": np.tile(np.arange(n) % 10, (t, 1)).astype("int16")
+    return p
+
+
+def test_factor_tests_keep_real_ones_only():
+    from app.backtest.factor_test import prepare
+    from app.backtest.factor_test import test_factors as check
+
+    p = factor_world()
+    o = outcomes(p, Rule(hold=20), Costs(min_commission=0))
+    d = check(prepare(p, o), ["good", "bad", "noise", "flip"], say=lambda _: None).set_index("factor")
+    assert d["pass"].to_dict() == {"good": True, "bad": True, "noise": False, "flip": False}
+    assert d["sign"]["good"] == 1 and d["sign"]["bad"] == -1 and d["top_excess_late"]["bad"] > 0.02
+    assert d["bottom_excess_late"]["good"] < -0.02
+    assert d["t_early"].abs().lt(3)["noise"] and d["t_early"]["good"] > 5
+    assert d["t_late"]["flip"] < -2
+
+
+def test_duplicate_factors_are_grouped():
+    from app.backtest.factor_test import cluster, prepare, redundancy
+
+    p = factor_world(t=500)
+    b = prepare(p, outcomes(p, Rule(hold=20), FREE))
+    assert cluster(redundancy(b, ["good", "noise", "bad"])) == {"good": "good", "noise": "noise", "bad": "good"}
+
+
+def test_risk_rule_check():
+    from app.backtest.factor_test import test_risk_rules as check
+
+    p = factor_world(t=500)
+    o = outcomes(p, Rule(hold=20), FREE)
+    good = p.factor("good")
+    d = check(p, {"差股票": good < -1.5, "随便": p.factor("noise") > 1}, o, crash=-0.1).set_index("rule")
+    assert d["t"]["差股票"] < -3 and d["crash"]["差股票"] > d["base_crash"]["差股票"] * 1.3
+    assert abs(d["t"]["随便"]) < 3
+
+
+def test_neutral_removes_industry_and_size():
+    from app.backtest.factor_test import neutral
+
+    g = np.random.default_rng(0)
+    ind, size, x = g.integers(0, 5, 500), g.normal(size=500), g.normal(size=500)
+    out = neutral(ind * 2.0 + size * 3 + x, ind, size)
+    assert np.corrcoef(out, x)[0, 1] > 0.98 and abs(np.corrcoef(out, size)[0, 1]) < 1e-6
+
+
+def test_registry(tmp_path):
+    from app.backtest.registry import register, trials
+
+    f = tmp_path / "t.csv"
+    for name in ("a", "a", "b"):
+        register("因子", name, "2016~2025", {"hold": 20}, {"t": np.float32(1.5)}, f)
+    assert len(pd.read_csv(f)) == 3 and trials("因子", f)["name"].tolist() == ["a", "b"] and trials("回测", f).empty

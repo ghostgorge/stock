@@ -49,16 +49,12 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
     days_held = np.zeros(entry.shape, "int16")
     pending = np.zeros(entry.shape, bool)  # 已决定卖出，等能成交
     buy = 1 + costs.slippage
-    k = 0
-    while alive.any():
-        k += 1
+    for k in range(1, rule.hold + 1):
         rows = min(last_entry, T - k)
-        if rows <= 0:
+        if rows <= 0 or not alive.any():
             break
         d = slice(k, k + rows)
         a, e, pend = alive[:rows], entry[:rows], pending[:rows]
-        if k > rule.hold and not a.any():
-            break
         sell, o = p.can_sell[d], p.open[d]
         if k >= rule.hold:
             pend |= a
@@ -84,6 +80,16 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
         price[:rows] = np.where(out, px * (1 - costs.slippage) * net[:, None], price[:rows])
         days_held[:rows][out] = k
         a &= ~out
+    late = np.argwhere(alive)  # 到期那天卖不出的，找之后第一个能卖的开盘
+    if len(late):
+        e, i = late.T
+        after = np.minimum(e + rule.hold + 1, T)
+        d = _next_sell(p.can_sell)[after, i]
+        got = d < T
+        e, i, d = e[got], i[got], d[got]
+        price[e, i] = p.open[d, i] * (1 - costs.slippage) * (1 - costs.commission - costs.transfer - stamp[d])
+        days_held[e, i] = d - e
+        alive[e, i] = False
     if alive.any():  # 到数据末尾仍没卖掉：长期停牌的按最后收盘价，退市的可能归零
         final = _last_close(p) * (1 - costs.slippage) * (1 - costs.commission - costs.transfer - stamp[-1])
         final = np.where(p.worthless, 0.0, final)
@@ -93,6 +99,15 @@ def outcomes(p: Panel, rule: Rule, costs: Costs = DEFAULT_COSTS, exit_signal: np
     ret[: last_entry - 1] = r[1:]
     held[: last_entry - 1] = days_held[1:]
     return Outcomes(ret, held, rule)
+
+
+def _next_sell(can_sell: np.ndarray) -> np.ndarray:
+    """[d, i]：第 d 天起（含）第一个能卖的行号，没有则为总天数。"""
+    T, N = can_sell.shape
+    out = np.full((T + 1, N), T, "int32")
+    for d in range(T - 1, -1, -1):
+        out[d] = np.where(can_sell[d], d, out[d + 1])
+    return out
 
 
 def _last_close(p: Panel) -> np.ndarray:

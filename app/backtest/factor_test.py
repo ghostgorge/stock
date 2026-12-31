@@ -4,7 +4,9 @@
 每 5 个交易日取一次截面，避免重复计算几乎相同的数据。
 """
 
-from dataclasses import dataclass
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -122,8 +124,12 @@ def top_mask(b: Base, f: np.ndarray, share: float = 0.1) -> np.ndarray:
     return out
 
 
-def test_factor(b: Base, name: str, horizon: int = 20) -> dict:
-    f = b.p.factor(name)[b.rows]
+def test_factor(b: Base, name: str, f: np.ndarray, horizon: int = 20) -> dict:
+    """f 已是取样行。市值类因子只去掉行业影响，行业类因子只去掉市值影响，否则会把自己去掉。"""
+    if name in ("total_mv", "float_mv"):
+        b = replace(b, size=np.where(np.isfinite(b.size), 0, np.nan))
+    elif name.startswith("ind_"):
+        b = replace(b, industry=np.zeros_like(b.industry))
     days = b.p.days[b.rows]
     early = days < SPLIT
     lag = max(1, horizon // STEP)
@@ -139,20 +145,29 @@ def test_factor(b: Base, name: str, horizon: int = 20) -> dict:
     out["good_years"] = float((yearly.dropna() > 0).mean())
     for h, target in b.forward.items():
         out[f"ic{h}"] = mean_t(ic_series(b, f, target, True)[~early], max(1, h // STEP))[0] * sign
-    top = top_mask(b, f * sign)
-    for part, m in (("early", early), ("late", ~early)):
-        s = evaluate(top[m], b.result.ret[m], b.p.universe[b.rows][m], days[m], lag)
-        out |= {f"{k}_{part}": getattr(s, k) for k in ("signals", "win", "base_win", "excess", "mean", "payoff", "t")}
+    for side, w in (("top", sign), ("bottom", -sign)):  # 最好的和最差的 10%，按真实撮合扣费
+        picked = top_mask(b, f * w)
+        for part, m in (("early", early), ("late", ~early)):
+            s = evaluate(picked[m], b.result.ret[m], b.p.universe[b.rows][m], days[m], lag)
+            stats = {f"{side}_{k}_{part}": getattr(s, k) for k in ("signals", "win", "win_gain", "excess", "mean", "payoff", "t")}
+            assert not out.keys() & stats.keys()
+            out |= stats
     return out
 
 
 def test_factors(b: Base, names=None, say=print) -> pd.DataFrame:
-    rows = []
     names = list(names or FACTORS)
-    for i, n in enumerate(names, 1):
-        rows.append(test_factor(b, n))
-        if i % 10 == 0:
-            say(f"    因子检验 {i}/{len(names)}")
+    chunks = [names[i: i + 8] for i in range(0, len(names), 8)]
+
+    def work(chunk):
+        data = {n: x[b.rows] for n, x in b.p.factors(chunk).items()}
+        return [test_factor(b, n, x) for n, x in data.items()]
+
+    rows = []
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for r in pool.map(work, chunks):
+            rows += r
+            say(f"    因子检验 {len(rows)}/{len(names)}")
     d = pd.DataFrame(rows)
     # 后半段的方向是事先定好的，用单侧检验；同时试了几十个，按误判比例校正
     one_side = [p_value(t) / 2 if t > 0 else 1 - p_value(t) / 2 for t in d["t_late"].fillna(0)]
@@ -161,16 +176,26 @@ def test_factors(b: Base, names=None, say=print) -> pd.DataFrame:
     return d.sort_values("t_late", ascending=False).reset_index(drop=True)
 
 
-def redundancy(b: Base, names: list[str], every: int = 12) -> pd.DataFrame:
-    """因子之间的平均秩相关，用来剔除重复的。"""
-    r = [b.p.factor(n)[b.rows][::every] for n in names]
+def redundancy(b: Base, names: list[str], every: int = 24) -> pd.DataFrame:
+    """因子之间的平均秩相关，用来找出重复的。"""
+    data = [x[b.rows][::every] for i in range(0, len(names), 8) for x in b.p.factors(names[i: i + 8]).values()]
     uni = b.p.universe[b.rows][::every]
-    total, count = np.zeros((len(names),) * 2), 0
+    total = np.zeros((len(names),) * 2)
     for t in range(len(uni)):
-        x = pd.DataFrame({n: a[t, uni[t]] for n, a in zip(names, r)}).rank().corr(min_periods=200)
+        x = pd.DataFrame({n: a[t, uni[t]] for n, a in zip(names, data)}).rank().corr(min_periods=200)
         total += x.fillna(0).to_numpy()
-        count += 1
-    return pd.DataFrame(total / count, names, names)
+    return pd.DataFrame(total / len(uni), names, names)
+
+
+def cluster(corr: pd.DataFrame, limit: float = 0.6) -> dict[str, str]:
+    """因子 → 它所属一组的代表。names 应按重要性从高到低排列，每组以排在最前的为代表。"""
+    heads, out = [], {}
+    for n in corr.columns:
+        near = [h for h in heads if abs(corr.loc[n, h]) >= limit]
+        out[n] = max(near, key=lambda h: abs(corr.loc[n, h])) if near else n
+        if not near:
+            heads.append(n)
+    return out
 
 
 def test_risk_rules(p: Panel, flags_by_name: dict[str, np.ndarray], o: Outcomes, crash: float = -0.3) -> pd.DataFrame:
